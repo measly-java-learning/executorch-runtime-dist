@@ -57,6 +57,53 @@ out="$(GATE_ET_TAG="v1.3.1" GATE_GH_CMD="$tmp/ghstub" "$root/scripts/classify-ga
 [ "$(mode)" = "tier1" ] || { echo "FAIL: stub resolve mode=$(mode)"; fail=1; }
 printf '%s\n' "$out" | grep -q '^release_tag=v1.3.1-2$' || { echo "FAIL: stub newest tag"; fail=1; }
 
+# macos_mode: the macOS legs' own mode. A release without the macOS logging asset sends only the
+# macOS legs to full; with it, they follow the Linux tier. Every full classification is full for both.
+macos_mode() { printf '%s\n' "$out" | sed -n 's/^macos_mode=//p'; }
+mac_asset="executorch-runtime-1.3.1-logging-macos-arm64.tar.gz"
+lin_asset="executorch-runtime-1.3.1-logging-linux-x86_64.tar.gz"
+GATE_RELEASE_TAG="v1.3.1-2" GATE_RELEASE_ASSETS="$lin_asset" run "extras/lstm/runtime/lstm_cell.cc"
+assert_eq "$(mode)/$(macos_mode)" "tier1/full" "release without the macOS asset: linux tier1, macOS full"
+GATE_RELEASE_TAG="v1.3.1-2" GATE_RELEASE_ASSETS="$lin_asset
+$mac_asset" run "extras/lstm/runtime/lstm_cell.cc"
+assert_eq "$(mode)/$(macos_mode)" "tier1/tier1" "release with the macOS asset: both tier1"
+GATE_RELEASE_TAG="v1.3.1-2" GATE_RELEASE_ASSETS="$mac_asset" run "extras/lstm/aot/etnp_lstm_op.py"
+assert_eq "$(mode)/$(macos_mode)" "tier2/tier2" "AOT change with the macOS asset: both tier2"
+GATE_RELEASE_TAG="v1.3.1-2" run "extras/lstm/aot/etnp_lstm_op.py"
+assert_eq "$(mode)/$(macos_mode)" "tier2/full" "asset list defaults to none under the tag override"
+# Only the exact logging asset counts: another variant, or a sha sidecar, is not a tarball to extract.
+GATE_RELEASE_TAG="v1.3.1-2" GATE_RELEASE_ASSETS="executorch-runtime-1.3.1-bare-macos-arm64.tar.gz
+$mac_asset.sha256" run "extras/lstm/runtime/lstm_cell.cc"
+assert_eq "$(macos_mode)" "full" "a bare-only or sha-only macOS asset does not count"
+GATE_RELEASE_TAG="v1.3.1-2" GATE_RELEASE_ASSETS="$mac_asset" run "build-runtime.sh"
+assert_eq "$(mode)/$(macos_mode)" "full/full" "build-runtime.sh change: full for both"
+GATE_RELEASE_TAG="" run "extras/lstm/runtime/lstm_cell.cc"
+assert_eq "$(macos_mode)" "full" "no release: macOS full"
+
+# Without the override, the asset list comes from `gh release view <tag>`.
+cat > "$tmp/ghassets" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  "release list") printf 'v1.3.1-2\n' ;;
+  "release view") [ "\$3" = "v1.3.1-2" ] || exit 1; printf '%s\n' "$lin_asset" "$mac_asset" ;;
+  *) exit 1 ;;
+esac
+STUB
+chmod +x "$tmp/ghassets"
+printf 'extras/lstm/runtime/lstm_cell.cc\n' > "$tmp/ch"
+out="$(GATE_ET_TAG="v1.3.1" GATE_GH_CMD="$tmp/ghassets" "$root/scripts/classify-gate.sh" "$tmp/ch")"
+assert_eq "$(mode)/$(macos_mode)" "tier1/tier1" "gh release view supplies the asset list"
+# A failing asset lookup is an infra error, like a failing release list: exit non-zero, never full.
+cat > "$tmp/ghviewfail" <<'STUB'
+#!/usr/bin/env bash
+[ "$1 $2" = "release list" ] && { printf 'v1.3.1-2\n'; exit 0; }
+exit 1
+STUB
+chmod +x "$tmp/ghviewfail"
+GATE_ET_TAG="v1.3.1" GATE_GH_CMD="$tmp/ghviewfail" GATE_RETRY_SLEEP=0 \
+  "$root/scripts/classify-gate.sh" "$tmp/ch" >/dev/null 2>&1
+assert_eq "$?" "3" "gh release view failure exits 3, not a silent macOS full"
+
 # An OpenVINO vendoring/SSOT change alters a published artifact's contents, and the gate scripts
 # and workspace-size surface only run in `full`, so each must get the full treatment rather than a
 # kernel-only tier1 gate.
@@ -102,7 +149,8 @@ for p in scripts/vendor-openvino.sh scripts/lib/openvino.sh scripts/lib/cmakefla
          scripts/emit-xnnpack-fixtures.py \
          'patches/**' test/xnnpack_workspace_run.sh 'test/xnnpack_workspace/**' \
          scripts/emit-ptd-fixtures.py test/ptd_writer_run.sh test/ptd_writer_run-windows.sh \
-         'test/ptd_writer/**'; do
+         'test/ptd_writer/**' scripts/check-macos-minos.sh .github/actions/macos-bash/action.yml \
+         requirements/macos-build.txt; do
   assert_contains "$(cat "$wf")" "'$p'" "extras-gate workflow triggers on $p"
 done
 

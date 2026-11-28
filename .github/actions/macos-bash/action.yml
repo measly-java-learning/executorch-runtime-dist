@@ -1,0 +1,14 @@
+name: bash >= 4 on macOS
+description: >-
+  Install Homebrew bash so `bash <script>` resolves to bash 4+ on a macOS runner. The runner's only
+  other bash is /bin/bash 3.2, which scripts/lib/portable.sh's require_bash4 refuses. Homebrew's bin
+  directory precedes /bin on the runner PATH, so every later `bash` in the job picks this one up;
+  /bin/bash itself is left alone. Shared by every macOS job (unit, release, extras-gate) so they
+  cannot drift.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        brew install bash
+        bash -c 'echo "bash on PATH: $(command -v bash) $BASH_VERSION"; [ "${BASH_VERSINFO[0]}" -ge 4 ]'

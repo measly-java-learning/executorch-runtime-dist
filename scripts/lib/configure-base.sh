@@ -83,6 +83,19 @@ macos_arch() { # <platform>
   esac
 }
 
+# The BUILDINFO toolchain string for a macOS build, read from the host's Apple clang and SDK:
+# "apple-clang-<ver> macos-sdk-<sdkver> minos-<target>". Shared by release.yml and extras-gate.yml
+# so both record the same shape. Fails if clang is not Apple clang or the SDK cannot be read.
+macos_toolchain() { # <platform>
+  local _min _clang _sdk
+  _min="$(macos_deployment_target "$1")" || return 2
+  _clang="$(clang --version 2>/dev/null | sed -n 's/^Apple clang version \([0-9.]*\).*/\1/p')"
+  [ -n "$_clang" ] || { echo "macos_toolchain: 'clang --version' is not Apple clang" >&2; return 1; }
+  _sdk="$(xcrun --show-sdk-version 2>/dev/null)"
+  [ -n "$_sdk" ] || { echo "macos_toolchain: 'xcrun --show-sdk-version' failed" >&2; return 1; }
+  printf 'apple-clang-%s macos-sdk-%s minos-%s' "$_clang" "$_sdk" "$_min"
+}
+
 # The Apple target flags. Shared by the ET configure base and the extras phase: extras/ is its own
 # CMake project, so it inherits nothing from ET's configure. Without these, AppleClang defaults
 # minos to the HOST SDK.
