@@ -164,8 +164,7 @@ jobs:
   # third-party/CMakeLists.txt flatcc_ep block to compile under MSVC at all; see
   # scripts/patch-et-windows-byproducts.sh and spike/2026-08-24-windows-devtools-variant-spike.md.
   # NOTE: these platforms are NOT in env.PLATFORMS; that list drives the linux container matrix
-  # only. macOS remains future work and would follow this job's pattern, uploading via the same
-  # `dist-variant-platform` naming and added to `pin`'s `needs`.
+  # only. macOS has its own job too (`build-macos` below).
 
   build-windows:
     needs: setup
@@ -241,6 +240,85 @@ jobs:
           # (-Command mode runs the inline bash under the dev shell).
           & ./build-runtime.ps1 -Command 'set -euo pipefail; . scripts/lib/configure-base.sh; crt="$(crt_for_platform ${{ matrix.platform }})"; ./scripts/check-windows-crt.sh "$PWD/out" "$crt"'
           if ($LASTEXITCODE -ne 0) { throw "CRT consistency scan failed (exit $LASTEXITCODE)" }
+      - name: Attest build provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: dist/*.tar.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ matrix.variant }}-${{ matrix.platform }}
+          path: dist/*
+
+  # macOS arm64: Apple Clang on a GitHub-hosted macos-15 runner, no container (Docker cannot produce
+  # Mach-O). Same three variants as Linux. The runner image is not pinned the way .build-image is,
+  # so cmake and ninja come from requirements/macos-build.txt, and the minimum macOS and the arch
+  # come from scripts/lib/configure-base.sh and are proven per object by check-macos-minos.sh.
+  build-macos:
+    needs: setup
+    runs-on: macos-15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [bare, logging, devtools]
+        platform: [macos-arm64]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/macos-bash
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install the build tools (cmake, ninja) from the lock
+        run: python -m pip install -r requirements/macos-build.txt
+      - name: Derive versions from tag
+        id: ver
+        run: ./scripts/derive-version.sh >> "$GITHUB_OUTPUT"
+      - name: Checkout ExecuTorch source
+        uses: ./.github/actions/checkout-executorch
+        with:
+          ref: ${{ steps.ver.outputs.ettag }}
+      - name: Build runtime
+        # build-runtime.sh runs the minos gate on the installed prefix itself; the packaged-bytes
+        # rerun is below.
+        run: |
+          ./build-runtime.sh --variant "${{ matrix.variant }}" --platform "${{ matrix.platform }}" \
+            --prefix "$PWD/out" --et-src "$PWD/et-src/executorch" \
+            --et-tag "${{ steps.ver.outputs.ettag }}"
+      - name: LSTM round-trip gate (export -> run vs eager)
+        # Variant-identical kernel, so logging only, as on Linux. On macOS this is also the only
+        # place a consumer links the extras through ETNPExtras.cmake's WHOLE_ARCHIVE branch.
+        if: matrix.variant == 'logging'
+        uses: ./.github/actions/lstm-roundtrip
+        with:
+          prefix: out
+      - name: Package
+        run: |
+          set -euo pipefail
+          . ./scripts/lib/configure-base.sh
+          toolchain="$(macos_toolchain "${{ matrix.platform }}")"
+          ./scripts/package.sh --prefix "$PWD/out" --etver "${{ steps.ver.outputs.etver }}" \
+            --variant "${{ matrix.variant }}" --platform "${{ matrix.platform }}" \
+            --package-tag "${GITHUB_REF_NAME}" --outdir "$PWD/dist" \
+            --toolchain "$toolchain"
+      - name: Extras members + ETNPExtras relocatability gate
+        run: PREFIX="$PWD/out" bash test/extras_members.sh
+      - name: Relocatability + PIC gate
+        # Links test/consumer as a .dylib from a moved copy of the prefix.
+        run: bash test/relocatability.sh "$PWD/out"
+      - name: Deployment-target scan on the packaged tarball
+        # The same gate build-runtime.sh ran, now on the exact bytes being attested.
+        run: |
+          set -euo pipefail
+          . ./scripts/lib/configure-base.sh
+          . ./scripts/lib/naming.sh
+          name="$(tarball_name "${{ steps.ver.outputs.etver }}" "${{ matrix.variant }}" "${{ matrix.platform }}")"
+          mkdir -p packaged
+          tar -xzf "dist/$name" -C packaged --strip-components=1
+          ./scripts/check-macos-minos.sh "$PWD/packaged" \
+            "$(macos_deployment_target "${{ matrix.platform }}")" "$(macos_arch "${{ matrix.platform }}")"
       - name: Attest build provenance
         uses: actions/attest@v4
         with:
@@ -401,8 +479,48 @@ jobs:
             "$PWD/prefix" "$PWD/ptd-fixtures"
           if ($LASTEXITCODE -ne 0) { throw "ptd writer gate failed (exit $LASTEXITCODE)" }
 
+  # macOS counterpart. Same shape as ptd-gate-windows, and `needs: build` for the same reason: that
+  # job uploads `ptd-fixtures`.
+  ptd-gate-macos:
+    needs: [build, build-macos]
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [bare, logging, devtools]
+        platform: [macos-arm64]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/macos-bash
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install the build tools (cmake, ninja) from the lock
+        run: python -m pip install -r requirements/macos-build.txt
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist-${{ matrix.variant }}-${{ matrix.platform }}
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: ptd-fixtures
+          path: ptd-fixtures
+      - name: Unpack the tarball
+        run: |
+          set -euo pipefail
+          eval "$(./scripts/derive-version.sh)"
+          . ./scripts/lib/naming.sh
+          name="$(tarball_name "$etver" "${{ matrix.variant }}" "${{ matrix.platform }}")"
+          [ -f "dist/$name" ] || { echo "::error::expected dist/$name"; ls -l dist; exit 1; }
+          mkdir -p prefix
+          tar -xzf "dist/$name" -C prefix --strip-components=1
+          [ -f prefix/lib/cmake/ExecuTorch/executorch-config.cmake ] \
+            || { echo "::error::unpacked prefix is not an ET install"; exit 1; }
+      - name: .ptd writer round trip
+        run: bash test/ptd_writer_run.sh "$PWD/prefix" "$PWD/ptd-fixtures"
+
   pin:
-    needs: [build, build-windows, openvino, ptd-gate, ptd-gate-windows]
+    needs: [build, build-windows, build-macos, openvino, ptd-gate, ptd-gate-windows, ptd-gate-macos]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -461,7 +579,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          . ./scripts/lib/torch.sh
           gh release create "${GITHUB_REF_NAME}" dist/* \
             --title "${GITHUB_REF_NAME}" \
-            --notes "ExecuTorch runtime ${GITHUB_REF_NAME} (torch 2.14.0+cpu). Per-artifact toolchain in each BUILDINFO." \
+            --notes "ExecuTorch runtime ${GITHUB_REF_NAME} (torch ${TORCH_RELEASE}). Per-artifact toolchain and torch build in each BUILDINFO." \
           || gh release upload "${GITHUB_REF_NAME}" dist/* --clobber

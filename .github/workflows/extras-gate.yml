@@ -48,6 +48,11 @@ on:
       # so an ungated change there surfaces at the tag rather than on the PR.
       - 'scripts/lib/aot.sh'
       - '.github/actions/lstm-roundtrip/action.yml'
+      # macOS surface: the minos gate runs inside every macOS build, and the bash action and the
+      # cmake/ninja lock set up every macOS job.
+      - 'scripts/check-macos-minos.sh'
+      - '.github/actions/macos-bash/action.yml'
+      - 'requirements/macos-build.txt'
 
 permissions:
   contents: read
@@ -59,6 +64,7 @@ jobs:
       mode: ${{ steps.c.outputs.mode }}
       etver: ${{ steps.c.outputs.etver }}
       release_tag: ${{ steps.c.outputs.release_tag }}
+      macos_mode: ${{ steps.c.outputs.macos_mode }}
       image: ${{ steps.img.outputs.image }}
     steps:
       - uses: actions/checkout@v7
@@ -92,6 +98,7 @@ jobs:
     env:
       ETVER: ${{ needs.classify.outputs.etver }}
       RELEASE_TAG: ${{ needs.classify.outputs.release_tag }}
+      MACOS_MODE: ${{ needs.classify.outputs.macos_mode }}
       GH_TOKEN: ${{ github.token }}
       # Fork PRs run with a reduced, secret-less read token GitHub does not let the workflow
       # elevate, so `gh attestation verify` can fail on forks. sha256 is the MANDATORY
@@ -110,7 +117,10 @@ jobs:
           # token would reach gh as a literal-quote glob and silently match nothing).
           fx="etnp-lstm-fixtures-${ETVER}.tar.gz"
           patterns=( -p "$fx" -p "$fx.sha256" )
-          for plat in linux-x86_64 linux-aarch64; do
+          plats=(linux-x86_64 linux-aarch64)
+          # The macOS asset exists only when classify found it; otherwise the macOS legs run full.
+          [ "$MACOS_MODE" = "full" ] || plats+=(macos-arm64)
+          for plat in "${plats[@]}"; do
             tb="executorch-runtime-${ETVER}-logging-${plat}.tar.gz"
             patterns+=( -p "$tb" -p "$tb.sha256" )
           done
@@ -171,6 +181,44 @@ jobs:
           export PATH=/opt/python/cp312-cp312/bin:$PATH
           pip install -r requirements/extras-build.txt    # cmake is present in the manylinux image (as in release.yml)
           ./build-runtime.sh --extras-only --variant logging --prefix "$PWD/prefix"
+          FIXTURES_DIR="$PWD/fixtures" ETNP_PREFIX="$PWD/prefix" \
+            python extras/lstm/test/consumer_smoke.py
+
+  # macOS arm of the fast gate: the same rebuild-extras-and-smoke as fast-gate, natively on macOS
+  # against the published macOS tarball. Runs only when the release carries that tarball
+  # (classify's macos_mode); otherwise the macOS full jobs below run instead. There is no macOS
+  # live-roundtrip: AOT<->runtime drift is platform-independent and the Linux leg catches it.
+  fast-gate-macos:
+    needs: [classify, fetch]
+    if: needs.classify.outputs.macos_mode == 'tier1' || needs.classify.outputs.macos_mode == 'tier2'
+    runs-on: macos-15
+    env:
+      ETVER: ${{ needs.classify.outputs.etver }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/macos-bash
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v8
+        with:
+          name: gate-inputs
+          path: gate-inputs
+      - name: Extract prefix + fixtures
+        run: |
+          set -euo pipefail
+          mkdir prefix fixtures
+          tar -C prefix   -xzf "gate-inputs/executorch-runtime-${ETVER}-logging-macos-arm64.tar.gz" --strip-components=1
+          tar -C fixtures -xzf "gate-inputs/etnp-lstm-fixtures-${ETVER}.tar.gz"
+      - name: Scrub shipped extras (so a rename/removal cannot false-pass)
+        run: |
+          rm -f  prefix/lib/libetnp_ops_*.a prefix/lib/libhwy.a
+          rm -rf prefix/lib/cmake/ETNPExtras prefix/include/etnp
+      - name: Rebuild extras from branch (phase 2 only) + consumer smoke
+        run: |
+          set -euo pipefail
+          python -m pip install -r requirements/macos-build.txt -r requirements/extras-build.txt
+          ./build-runtime.sh --extras-only --variant logging --platform macos-arm64 --prefix "$PWD/prefix"
           FIXTURES_DIR="$PWD/fixtures" ETNP_PREFIX="$PWD/prefix" \
             python extras/lstm/test/consumer_smoke.py
 
@@ -404,12 +452,69 @@ jobs:
           path: dist/*.tar.gz
           retention-days: 1
 
+  # macOS arm of the full gate. Mirrors release.yml's build-macos (test/lib/extras_gate_macos.py
+  # asserts the matrices match) for the same reason full-build-windows mirrors build-windows. It
+  # runs when classify's macos_mode is full, which also covers a release with no macOS asset.
+  full-build-macos:
+    needs: classify
+    if: needs.classify.outputs.macos_mode == 'full'
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [bare, logging, devtools]
+        platform: [macos-arm64]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/macos-bash
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install the build tools (cmake, ninja) from the lock
+        run: python -m pip install -r requirements/macos-build.txt
+      - name: Checkout ExecuTorch source
+        uses: ./.github/actions/checkout-executorch
+        with:
+          ref: v${{ needs.classify.outputs.etver }}
+      - name: Build runtime
+        run: |
+          ./build-runtime.sh --variant "${{ matrix.variant }}" --platform "${{ matrix.platform }}" \
+            --prefix "$PWD/out" --et-src "$PWD/et-src/executorch" \
+            --et-tag "v${{ needs.classify.outputs.etver }}"
+      - name: Package
+        run: |
+          set -euo pipefail
+          . ./scripts/lib/configure-base.sh
+          toolchain="$(macos_toolchain "${{ matrix.platform }}")"
+          ./scripts/package.sh --prefix "$PWD/out" --etver "${{ needs.classify.outputs.etver }}" \
+            --variant "${{ matrix.variant }}" --platform "${{ matrix.platform }}" \
+            --package-tag "gate-${GITHUB_SHA::7}" --outdir "$PWD/dist" \
+            --toolchain "$toolchain"
+      - name: Extras members + ETNPExtras relocatability gate
+        run: PREFIX="$PWD/out" bash test/extras_members.sh
+      - name: Relocatability + PIC gate
+        run: bash test/relocatability.sh "$PWD/out"
+      - name: Deployment-target scan on the packaged tarball
+        run: |
+          set -euo pipefail
+          . ./scripts/lib/configure-base.sh
+          mkdir -p packaged
+          tar -xzf dist/*.tar.gz -C packaged --strip-components=1
+          ./scripts/check-macos-minos.sh "$PWD/packaged" \
+            "$(macos_deployment_target "${{ matrix.platform }}")" "$(macos_arch "${{ matrix.platform }}")"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mac-tarball-${{ matrix.variant }}-${{ matrix.platform }}
+          path: dist/*.tar.gz
+          retention-days: 1
+
   # Builds ExecuTorch's PYTHON package from the same pinned source and mints every fixture the
   # gates consume. Deliberately does NOT need the built prefix, which is what lets it run in
   # parallel with full-build. Everything it produces is a FILE, so it hands off as an artifact.
   full-aot:
     needs: classify
-    if: needs.classify.outputs.mode == 'full'
+    # full-gates-macos needs these fixtures too, and its full can come without the Linux one.
+    if: needs.classify.outputs.mode == 'full' || needs.classify.outputs.macos_mode == 'full'
     runs-on: ubuntu-latest
     container:
       image: ${{ needs.classify.outputs.image }}
@@ -693,3 +798,41 @@ jobs:
           & pwsh -File build-runtime.ps1 test/ptd_writer_run-windows.sh `
             "$PWD/prefix" "$PWD/fixtures-dryrun/ptd"
           if ($LASTEXITCODE -ne 0) { throw "ptd writer gate failed (exit $LASTEXITCODE)" }
+
+  # The macOS half of full-gates: the branch's fresh fixtures through the macOS-built runtime, from
+  # the packaged logging tarball. No OpenVINO step: the delegate is not built for macOS.
+  full-gates-macos:
+    needs: [classify, full-build-macos, full-aot]
+    if: needs.classify.outputs.macos_mode == 'full'
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/macos-bash
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install the build tools and the consumer-smoke deps from the locks
+        run: python -m pip install -r requirements/macos-build.txt -r requirements/extras-build.txt
+      - uses: actions/download-artifact@v8
+        with:
+          name: mac-tarball-logging-macos-arm64
+          path: macpkg
+      - uses: actions/download-artifact@v8
+        with:
+          name: full-fixtures
+          path: fixtures-dryrun
+      - name: Unpack the packaged tarball
+        run: |
+          set -euo pipefail
+          mkdir -p prefix
+          tar -xzf macpkg/*.tar.gz -C prefix --strip-components=1
+          [ -f prefix/lib/cmake/ExecuTorch/executorch-config.cmake ] \
+            || { echo "::error::unpacked prefix is not an ET install"; exit 1; }
+      - name: Live round-trip (fresh export -> run vs eager)
+        run: |
+          FIXTURES_DIR="$PWD/fixtures-dryrun/lstm" ETNP_PREFIX="$PWD/prefix" \
+            python extras/lstm/test/consumer_smoke.py
+      - name: XNNPACK workspace-size gate (behavioural probe)
+        run: bash test/xnnpack_workspace_run.sh "$PWD/prefix" "$PWD/fixtures-dryrun/xnnpack"
+      - name: .ptd writer round trip
+        run: bash test/ptd_writer_run.sh "$PWD/prefix" "$PWD/fixtures-dryrun/ptd"

@@ -1,0 +1,11 @@
+# The macOS build's CMake and Ninja. The Linux build gets both from the digest-pinned manylinux
+# image (cmake ships in it; build-runtime.sh pip-installs ninja), and Windows from the pinned
+# runner's Visual Studio. A GitHub macOS runner image is neither pinned nor guaranteed to carry
+# either tool, so the macOS jobs install them from this lock: a cmake bump is then a reviewed diff,
+# not a runner-image update nobody saw.
+#
+#   cmake - ours. ExecuTorch requires >= 3.24 (WHOLE_ARCHIVE); the extras helper needs the same.
+#   ninja - ours, and the same pin as requirements/extras-build.in, so the macOS and Linux builds
+#           run one ninja.
+cmake==4.4.5
+ninja==1.13.0

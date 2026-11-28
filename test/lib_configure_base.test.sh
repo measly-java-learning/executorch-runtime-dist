@@ -103,4 +103,18 @@ platform_matches_host windows-x86_64 macos >/dev/null 2>&1; assert_eq "$?" "2" "
 platform_matches_host bogus linux >/dev/null 2>&1;         assert_eq "$?" "2" "platform_matches_host: unknown platform fails"
 
 et_configure_base bogus-plat >/dev/null 2>&1; assert_eq "$?" "2" "unknown platform returns 2"
+
+# --- macos_toolchain: BUILDINFO toolchain string from stubbed clang/xcrun, so it runs on any host.
+tcbin="$(mktemp -d)"; trap 'rm -rf "$tcbin"' EXIT
+stub() { printf '#!/bin/sh\n%s\n' "$2" > "$tcbin/$1"; chmod +x "$tcbin/$1"; }
+stub clang 'echo "Apple clang version 17.0.0 (clang-1700.0.13.5)"; echo "Target: arm64-apple-darwin24.6.0"'
+stub xcrun 'echo 15.5'
+assert_eq "$(PATH="$tcbin:$PATH" macos_toolchain macos-arm64)" "apple-clang-17.0.0 macos-sdk-15.5 minos-14.0" \
+  "macos_toolchain: Apple clang, SDK and minos"
+stub clang 'echo "clang version 19.1.0"'
+(PATH="$tcbin:$PATH" macos_toolchain macos-arm64 >/dev/null 2>&1); assert_eq "$?" "1" "macos_toolchain: non-Apple clang fails"
+stub clang 'echo "Apple clang version 17.0.0"'
+stub xcrun 'exit 1'
+(PATH="$tcbin:$PATH" macos_toolchain macos-arm64 >/dev/null 2>&1); assert_eq "$?" "1" "macos_toolchain: unreadable SDK fails"
+(macos_toolchain linux-x86_64 >/dev/null 2>&1); assert_eq "$?" "2" "macos_toolchain: non-macOS platform fails"
 exit "$ASSERT_FAILS"

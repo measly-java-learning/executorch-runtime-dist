@@ -18,6 +18,14 @@
 
 Decision logic lives in `scripts/classify-gate.sh` (unit-tested in `test/classify_gate.test.sh`).
 
+**macOS legs pick their own mode** (`macos_mode`). tier1/tier2 extract the published macOS
+logging tarball, so they run only when the matching release carries
+`executorch-runtime-<etver>-logging-macos-arm64.tar.gz`. A release without it sends just the
+macOS legs to full (`full-build-macos` + `full-gates-macos`, plus `full-aot` for their
+fixtures); the Linux legs keep their tier. Anything that is full for Linux is full for macOS
+too. There is no macOS tier2 round-trip: AOT↔runtime drift is platform-independent, and the
+Linux `live-roundtrip` covers it.
+
 ## Reading a result
 - **tier1 green:** the branch kernel reproduces the published golden on both arches, and
   the static-registration/whole-archive guard passed.
@@ -80,8 +88,9 @@ byte-identical unless the forward changes. To change them:
 - **Stale-extras false pass:** the scrub step removes `lib/libetnp_ops_*.a`, `lib/libhwy.a`,
   `lib/cmake/ETNPExtras/`, `include/etnp/` before the rebuild — if you add op artifacts,
   extend the scrub list.
-- **Toolchain/ABI mismatch:** the gate compiles inside manylinux_2_28 on purpose; do not
-  run the extras rebuild on the host toolchain.
+- **Toolchain/ABI mismatch:** the Linux legs compile inside manylinux_2_28 on purpose; do
+  not run the extras rebuild on the host toolchain. The macOS leg runs natively on
+  `macos-15` and passes `--platform macos-arm64`, and the rebuild re-runs the minos scan.
 - **aarch64 runner:** tier1's aarch64 leg uses `ubuntu-24.04-arm` + the aarch64 manylinux
   image; the `.pte`/golden are arch-independent, so the same fixtures drive both arches.
 
