@@ -67,6 +67,11 @@
   rely on the linker to catch a mismatch — measured, a `/MD` consumer linked a `/MT` artifact with no
   error and no LNK4098 warning. The failure is at runtime: two CRTs, two heaps, corruption when an
   allocation crosses the boundary.
+  `macos-arm64` (Apple Clang, arm64 only, every object built for macOS 14.0). **Engine note:** on
+  macOS the JNI library is `libexecutorch_djl.dylib` (`System.loadLibrary` maps to `.dylib`), and it
+  must be built with `CMAKE_OSX_DEPLOYMENT_TARGET` ≥ 14.0 and `CMAKE_OSX_ARCHITECTURES=arm64`. A
+  lower target links with only a "built for newer macOS version" warning and can then crash on an
+  older macOS. There is no x86_64 or universal2 artifact.
 - **C5 — `BUILDINFO`:** `key=value` lines — `et_version, et_commit, torch_version, variant, platform,
   cmake_flags, toolchain, build_utc, package_tag`. Informational (engine may log it); no functional consumer.
 - **C6 — `EtRuntimePin.cmake`:** flat cmake `set()`s — `ET_RUNTIME_VERSION`, `ET_RUNTIME_ET_VERSION`, and per
@@ -75,7 +80,8 @@
   tarball; verify via `gh attestation verify <tarball> --repo measly-java-learning/executorch-runtime-dist`.
 - **C8 — From-source entrypoint:** `build-runtime.sh --variant <v> --prefix <dir> --et-src <et-checkout>
   [--et-tag <label>] [--build-dir <dir>]` → relocatable `et-install` at `<dir>`; non-zero on failure.
-  **Two caller-owned boundaries:** (1) must run **inside `manylinux_2_28`** (container), and (2) the caller
+  **Two caller-owned boundaries:** (1) on Linux, must run **inside `manylinux_2_28`** (container); on
+  macOS, runs natively with `--platform macos-arm64` from a Python 3.12 venv and bash 4+; and (2) the caller
   **provides the ExecuTorch checkout** (with submodules) via `--et-src` — **the recipe does not clone.**
   `--et-tag` is a version label (default `v1.3.1`); `et_commit` is read from the checkout. `--build-dir`
   defaults to `<dirname of --prefix>/et-build-<variant>` (persisted/inspectable). Env `SKIP_ET_BUILD=1`
@@ -132,7 +138,7 @@ Everything else in C1–C9 is unchanged from the original hand-off.
 | C1 | `EtRuntimePin.cmake` URL/filename construction; `native/build_variants.sh` download filenames | ok |
 | C2 | `native/CMakeLists.txt`: `ET_INSTALL = <fetched>/executorch-runtime-<etver>-<variant>-<platform>`; `find_package` PATHS. `LICENSE`/`THIRD-PARTY-NOTICES/` are informational. | ok |
 | C3 | `EtRuntimePin.cmake` rows; `build_variants.sh` variant list; `docs/benchmarking.md` variant meaning | ok |
-| C4 | `EtRuntimePin.cmake` platform key; engine platform detection. **Windows: select `windows-x86_64-static` and build the JNI target `/MT`** | **⚠ new Windows platforms available; engine detection must map Windows → the `-static` row** |
+| C4 | `EtRuntimePin.cmake` platform key; engine platform detection. **Windows: select `windows-x86_64-static` and build the JNI target `/MT`. macOS: select `macos-arm64`, build the JNI `.dylib` at deployment target ≥ 14.0, arm64** | **⚠ new Windows and macOS platforms available; engine detection must map Windows → the `-static` row and Apple silicon macOS → `macos-arm64`** |
 | C5 | Informational only (engine may log it) | ok |
 | C6 | `native/CMakeLists.txt`: `include(EtRuntimePin.cmake)` + read `ET_RUNTIME_*` + `FetchContent(URL, URL_HASH SHA256=…)`. **Primary consumer.** | ok |
 | C7 | `FetchContent` `URL_HASH` uses the SHA; optional engine-CI `gh attestation verify` before use | ok |
@@ -214,8 +220,17 @@ gh attestation verify executorch-runtime-1.3.1-logging-linux-x86_64.tar.gz \
     -Wl,--whole-archive
       xnnpack_backend portable_ops_lib optimized_native_cpu_ops_lib quantized_ops_lib
     -Wl,--no-whole-archive)
-  # Apple: -Wl,-force_load,<path/to/libxnnpack_backend.a> per archive instead of --whole-archive.
   ```
+  On macOS (and on Linux too, if you prefer one spelling), link the targets through
+  `$<LINK_LIBRARY:WHOLE_ARCHIVE,...>` (CMake ≥ 3.24), which CMake turns into `-force_load` per
+  archive on Apple and `--whole-archive` elsewhere:
+  ```cmake
+  target_link_libraries(executorch_djl PRIVATE executorch
+    "$<LINK_LIBRARY:WHOLE_ARCHIVE,xnnpack_backend,portable_ops_lib,optimized_native_cpu_ops_lib,quantized_ops_lib>")
+  ```
+  Don't hand-write `-Wl,-force_load,<path>.a`: linking an archive by path drops the target's own
+  link dependencies. For the `etnp` extras that means undefined `hwy::*` symbols; use the shipped
+  `etnp_extras_whole_archive()` helper (`docs/lstm-op-consumer-guide.md`).
   Wrap only the registration archives you actually need for the shipped variant (at minimum
   `xnnpack_backend` + the portable/optimized ops lib); over-wrapping just inflates the `.so`. This is the
   same fix already applied on the JNI path — it re-emerges here because a setuptools/CMake extension links
@@ -227,8 +242,12 @@ gh attestation verify executorch-runtime-1.3.1-logging-linux-x86_64.tar.gz \
   distribution, not just on this tarball: pass the Eigen notices under `THIRD-PARTY-NOTICES/`
   (match on `*eigen*` — the exact filename is path-derived and can shift with the vendoring
   path upstream) through to whatever you ship.
-- **glibc ≥ 2.28 floor** — comes from the `torch==2.12.0+cpu` wheel used to build. Consumers must be on
+- **glibc ≥ 2.28 floor (Linux)** — comes from the manylinux_2_28 build image. Consumers must be on
   glibc ≥ 2.28 (RHEL8 / AlmaLinux 8 / Ubuntu 20.04+).
+- **macOS differences** — no OpenVINO delegate or bundle (`et_runtime_openvino_url` returns empty
+  strings for `macos-arm64`, and `BUILDINFO` records `openvino_version=n/a`); no USDT probes
+  (`usdt=n/a`); `torch_version` has no `+cpu` suffix, because the PyTorch CPU index serves the macOS
+  wheel without one.
 - **BUILDINFO `cmake_flags`** records the exact effective build flags (including `-DCMAKE_BUILD_TYPE=Release`)
   from a single source shared with the build — useful for auditing what produced the artifact.
 - **Upstream ET bug:** Repo A carries a workaround patch for an ExecuTorch install-destination bug

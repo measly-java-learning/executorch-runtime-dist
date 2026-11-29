@@ -1,7 +1,8 @@
 # macOS (arm64) artifacts — design
 
 **Date:** 2026-11-27
-**Status:** Approved; spike done (go). Tasks 1 (#67) and 3–7 implemented. The plan is
+**Status:** Implemented: portability #67, recipe #69, CI #70, docs (this PR). First release
+with macOS not yet cut. The plan is
 `docs/superpowers/plans/2026-11-27-macos-arm64-artifacts.md`.
 **Scope:** Add `macos-arm64` release artifacts to the ExecuTorch runtime build/package/CI pipeline.
 
