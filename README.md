@@ -7,14 +7,17 @@ This repository hosts CI infrastructure to create and attest these builds such t
 
 ## Variants
 
-Each release builds three variants of the runtime for `linux-x86_64`:
+Each release builds three variants of the runtime:
 
 - `bare` — logging off (smallest).
 - `logging` — logging on. **Ship default.**
 - `devtools` — devtools + event tracer (profiling/debug).
 
-Windows (`windows-x86_64` /MD, `windows-x86_64-static` /MT) ships `logging` and `devtools`;
-`bare` stays Linux-only.
+| Platform | Variants | Toolchain | Floor |
+|---|---|---|---|
+| `linux-x86_64`, `linux-aarch64` | all three | manylinux_2_28, gcc-toolset-14 | glibc 2.28 |
+| `macos-arm64` | all three | Apple Clang (Xcode on `macos-15`) | macOS 14.0, arm64 only |
+| `windows-x86_64` (/MD), `windows-x86_64-static` (/MT) | `logging`, `devtools` | MSVC 2022 | — |
 
 Each tarball unpacks to a single top-level directory containing:
 
@@ -71,11 +74,11 @@ hash-pinned tarballs. Pushing a version tag is the **only** CI trigger.
 
 3. `.github/workflows/release.yml` takes it from there: it checks out this repo
    and a matching checkout of `pytorch/executorch` (with submodules) at the
-   derived ExecuTorch tag, builds all three variants (`bare`/`logging`/`devtools`)
-   for `linux-x86_64` inside the digest-pinned manylinux_2_28 container (`.build-image`),
-   attests each
-   tarball's build provenance, and publishes a GitHub Release containing:
-   - the 3 tarballs and their matching `.sha256` files
+   derived ExecuTorch tag and builds every variant × platform in the table above: Linux inside
+   the digest-pinned manylinux_2_28 container (`.build-image`), macOS natively on a `macos-15`
+   runner, Windows with MSVC on `windows-2022`. It gates and attests each tarball's build
+   provenance, and publishes a GitHub Release containing:
+   - one tarball per variant × platform, each with its matching `.sha256` file
    - a ready-to-paste `EtRuntimePin.cmake`
    - the OpenVINO CPU runtime bundle `openvino-runtime-<ovver>-<platform>.tar.gz` and its
      `.sha256` — a separate, hash-pinned asset versioned by the OpenVINO version,
@@ -91,13 +94,14 @@ hash-pinned tarballs. Pushing a version tag is the **only** CI trigger.
 
 ## Building locally
 
-`build-runtime.sh` is the single entrypoint for the build recipe.
-It must run **inside** the manylinux_2_28 container pinned by digest in `.build-image`, and
-it never clones ExecuTorch itself — the caller always supplies the source tree:
+`build-runtime.sh` is the single entrypoint for the build recipe. On Linux it must run
+**inside** the manylinux_2_28 container pinned by digest in `.build-image`; on macOS it runs
+natively. It never clones ExecuTorch itself — the caller always supplies the source tree:
 
 ```
 build-runtime.sh --variant <bare|logging|devtools> --prefix <install-dir> \
-                  --et-src <et-checkout> [--et-tag <label>] [--build-dir <dir>]
+                  --et-src <et-checkout> [--et-tag <label>] [--build-dir <dir>] \
+                  [--platform <platform>]
 ```
 
 - `--et-src` must point at a checkout of `pytorch/executorch` at the target tag,
@@ -109,6 +113,8 @@ build-runtime.sh --variant <bare|logging|devtools> --prefix <install-dir> \
   so it can be inspected or reused for an incremental rebuild.
 - `SKIP_ET_BUILD=1` (env var) reuses an existing `--prefix` install and skips the
   ~10-minute ExecuTorch compile — useful when only re-packaging.
+- `--platform` defaults to `linux-x86_64`. The build refuses a platform that doesn't match
+  the host OS, so a macOS build must pass `--platform macos-arm64`.
 
 To build locally with the same recipe CI uses, mount both the repo and an
 ExecuTorch checkout (with submodules, at the tag you want) into the manylinux
@@ -121,13 +127,29 @@ docker run --rm -v "$PWD":/work -v /path/to/executorch:/executorch \
     ./build-runtime.sh --variant logging --prefix /work/out --et-src /executorch'
 ```
 
+On an Apple silicon Mac, build natively. You need the Xcode Command Line Tools, Homebrew bash
+(the scripts need bash 4+, and macOS's `/bin/bash` is 3.2), and a Python 3.12 virtualenv: the
+build pip-installs torch, and Homebrew's Python refuses pip installs outside a venv.
+
+```bash
+brew install bash
+python3.12 -m venv ~/.venvs/etnp
+. ~/.venvs/etnp/bin/activate
+pip install -r requirements/macos-build.txt
+./build-runtime.sh --platform macos-arm64 --variant logging \
+  --prefix "$PWD/out" --et-src /path/to/executorch
+```
+
+The macOS build ends by checking that every object in the prefix targets macOS 14.0 and arm64
+only (`scripts/check-macos-minos.sh`).
+
 ## Verifying an artifact
 
 Each release asset ships with a `.sha256` file and a build-provenance attestation.
 Verify both before consuming a tarball:
 
 ```bash
-sha256sum -c executorch-runtime-1.4.1-logging-linux-x86_64.tar.gz.sha256
+sha256sum -c executorch-runtime-1.4.1-logging-linux-x86_64.tar.gz.sha256   # macOS: shasum -a 256 -c
 gh attestation verify executorch-runtime-1.4.1-logging-linux-x86_64.tar.gz \
   --repo measly-java-learning/executorch-runtime-dist
 ```
@@ -199,6 +221,22 @@ FetchContent_Declare(et_runtime
 # ...and compile your own JNI target to match:
 set_property(TARGET my_jni_lib PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
 ```
+
+### Using the macOS artifact
+
+- **Deployment target ≥ 14.0, arm64.** Every object is built for macOS 14.0 on arm64. Build your
+  own library with `CMAKE_OSX_DEPLOYMENT_TARGET` 14.0 or later and `CMAKE_OSX_ARCHITECTURES=arm64`.
+  A lower target only gets a linker warning ("built for newer macOS version than being linked"),
+  and the result can then crash on an older macOS. There is no x86_64 slice and no universal2 build.
+- **JNI loads a `.dylib`.** `System.loadLibrary("foo")` looks for `libfoo.dylib` on macOS, so build
+  your JNI target as a `SHARED` library; CMake names it that way.
+- **Whole-archive by target.** Registration archives (the XNNPACK backend, the ops libraries, the
+  `etnp` extras) must be whole-archived, as on Linux. Use
+  `$<LINK_LIBRARY:WHOLE_ARCHIVE,<target>>` (CMake ≥ 3.24), which becomes `-force_load` on Apple.
+  A hand-written `-Wl,-force_load,<path>.a` drops the target's own link dependencies; for the
+  extras that means undefined `hwy::*` symbols. See `docs/lstm-op-consumer-guide.md`.
+- **Not on macOS:** the OpenVINO delegate and bundle (`et_runtime_openvino_url` returns empty
+  strings for `macos-arm64`) and the USDT probes (`BUILDINFO` records `usdt=n/a`).
 
 ### Writing `.ptd` checkpoints
 

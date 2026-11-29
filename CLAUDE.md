@@ -12,7 +12,8 @@ repo exists. This repo produces *artifacts*, not a library — there is almost n
 long-lived compiled product here, just a build recipe + packaging + CI + a small set
 of first-party custom ops.
 
-Every release builds three variants **on Linux**; Windows ships `logging` only:
+Every release builds three variants on Linux (`linux-x86_64`, `linux-aarch64`) and macOS
+(`macos-arm64`); Windows ships `logging` and `devtools`:
 - `bare` — logging off (smallest)
 - `logging` — logging on (**ship default**)
 - `devtools` — devtools + event tracer (profiling/debug)
@@ -52,15 +53,27 @@ bash test/openvino_fixture_run.sh <built-prefix> <bundle-dir> <fixture-dir>
 
 ### Building the runtime locally
 
-`build-runtime.sh` is the single build entrypoint. It **must run inside the manylinux_2_28
-container pinned by digest in `.build-image`** and **never clones ExecuTorch** — the
-caller always supplies a checked-out ET source tree (with submodules) via `--et-src`:
+`build-runtime.sh` is the single build entrypoint. On Linux it **must run inside the manylinux_2_28
+container pinned by digest in `.build-image`**; on macOS it runs natively. It **never clones
+ExecuTorch** — the caller always supplies a checked-out ET source tree (with submodules) via
+`--et-src`:
 
 ```bash
 docker run --rm -v "$PWD":/work -v /path/to/executorch:/executorch \
   -w /work "$(cat .build-image)" \
   bash -lc 'export PATH=/opt/python/cp312-cp312/bin:$PATH; \
     ./build-runtime.sh --variant logging --prefix /work/out --et-src /executorch'
+```
+
+On macOS (Apple silicon), no container: Xcode Command Line Tools, Homebrew bash (bash 4+), and a
+Python 3.12 venv (the build pip-installs torch; Homebrew Python refuses that outside a venv).
+`--platform macos-arm64` is required; the build refuses a platform that doesn't match the host.
+
+```bash
+. ~/.venvs/etnp/bin/activate          # python3.12 -m venv ~/.venvs/etnp, once
+pip install -r requirements/macos-build.txt
+./build-runtime.sh --platform macos-arm64 --variant logging \
+  --prefix "$PWD/out" --et-src /path/to/executorch
 ```
 
 Useful flags/env for iteration:
@@ -75,8 +88,9 @@ Useful flags/env for iteration:
 ### Build recipe: two phases
 
 `build-runtime.sh` runs two distinct phases:
-1. **Phase 1 — ExecuTorch build+install.** Configures ET with the `linux` preset plus the
-   variant flags and common flags, builds, installs to `--prefix`. Then it *repairs the
+1. **Phase 1 — ExecuTorch build+install.** Configures ET with the platform's configure base
+   (the `linux` preset on Linux, flat flag lists on macOS and Windows) plus the variant flags and
+   common flags, builds, installs to `--prefix`. Then it *repairs the
    install for relocatability* (see below) and does license passthrough.
 2. **Phase 2 — extras (`build_extras`).** Builds `extras/` against the just-installed
    prefix and installs the custom-op archives + headers + `lib/cmake/ETNPExtras`. Also
@@ -93,7 +107,19 @@ portable. This is the heart of what makes the artifact usable downstream — tre
 `sed` steps as load-bearing, not incidental:
 - Rewrites any leaked absolute `--prefix` in `lib/cmake` to `${PACKAGE_PREFIX_DIR}`.
 - Normalizes absolute system-lib paths (`/usr/lib64/libm.so`, etc.) to bare `-l<name>`
-  so consumers on Debian/Ubuntu multiarch (where these live elsewhere) can link.
+  so consumers on Debian/Ubuntu multiarch (where these live elsewhere) can link. (Linux only.)
+- Hard-fails on any absolute Apple SDK/toolchain path in `lib/cmake` (`toolchain_path_leaks` in
+  `scripts/lib/relocate.sh`). This is a scan, not a rewrite: none exist at the current pin.
+
+### macOS deployment-target gate
+
+`scripts/check-macos-minos.sh` proves every object in every `lib/*.a` carries an
+`LC_BUILD_VERSION` for macOS with `minos` ≤ the target (14.0) and that each archive is arm64 only.
+It runs at the end of every macOS build (including `--extras-only`) and again in CI on the packaged
+tarball. The likeliest failure is the extras phase: it is a separate CMake project, so it gets the
+Apple target flags explicitly through `extras_cmake_flags`, or AppleClang builds it at the host
+SDK's minos. A higher minos only produces a linker warning for consumers, which is why this is a
+gate rather than trust.
 
 ### Vendored XNNPACK workspace-size patches
 
@@ -186,8 +212,12 @@ C++ kernel + static-init registrar), `aot/` (torch export definition), `test/` (
   Matrix of {variant} × {platform}; the **Linux** platforms are a single JSON source-of-truth in the
   workflow `env.PLATFORMS`. Windows is a **separate `build-windows` job, not in `env.PLATFORMS`**
   (it needs MSVC on a non-container runner); it has its own {variant} × {platform} matrix over
-  `windows-x86_64` (/MD) and `windows-x86_64-static` (/MT). Jobs: `setup` → `build` +
-  `build-windows` (attest each tarball) → `pin` (generates `EtRuntimePin.cmake`) → `release`.
+  `windows-x86_64` (/MD) and `windows-x86_64-static` (/MT). macOS is likewise a separate
+  `build-macos` job (`macos-15`, no container) over `macos-arm64`. Jobs: `setup` → `build` +
+  `build-windows` + `build-macos` (attest each tarball) → the `.ptd` gates (`ptd-gate`,
+  `ptd-gate-windows`, `ptd-gate-macos`) → `pin` (generates `EtRuntimePin.cmake`) → `release`.
+  Every macOS job installs Homebrew bash through `.github/actions/macos-bash` and cmake/ninja from
+  `requirements/macos-build.txt`.
 - **`.github/workflows/extras-gate.yml`** — PR gate for `extras/**` / `build-runtime.sh`
   changes. `scripts/classify-gate.sh` picks a mode from the changed files:
   - `tier1` — pure kernel/runtime/test edit → torch-free consumer smoke on both arches.
@@ -197,6 +227,11 @@ C++ kernel + static-init registrar), `aot/` (torch export definition), `test/` (
 
   tier1/tier2 download a published release tarball and rebuild only the branch's extras
   on top of it (via `--extras-only`), skipping the ~15min ET compile.
+
+  The macOS legs follow their own `macos_mode`. If the matching release has no macOS logging
+  tarball, they run full (`full-build-macos`, `full-gates-macos`, plus `full-aot` for fixtures)
+  while Linux keeps its tier; otherwise `fast-gate-macos` runs the tier1 smoke natively.
+  `test/lib/extras_gate_macos.py` keeps `full-build-macos` matched to `build-macos`.
 
 ## Downstream consumption
 
