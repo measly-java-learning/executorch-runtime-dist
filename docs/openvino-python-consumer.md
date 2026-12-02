@@ -79,6 +79,23 @@ If you use our published asset instead, the path is simply
 `<extracted>/openvino-runtime-<ovver>-linux-x86_64/lib/libopenvino_c.so` — we add the unversioned
 symlink the wheel omits, so either name works.
 
+## Precision
+
+On a CPU, the delegate computes in **float32** unless the program was lowered with a different
+`inference_precision`. The runtime enforces this when it loads a program: on x86 it sets OpenVINO's
+`INFERENCE_PRECISION_HINT` at import, so it applies to every `.pte`, including one exported with an
+ExecuTorch release older than v1.6.0. On an x86 CPU with bfloat16 units, float32 is slower and can
+use more memory than OpenVINO's own bfloat16 default there. To trade accuracy for speed, lower the
+program with the faster precision:
+
+```python
+OpenvinoPartitioner([CompileSpec("device", b"CPU"), CompileSpec("inference_precision", b"bf16")])
+```
+
+The accepted values are `f32`, `f16` and `bf16`; anything else fails at lowering and returns
+`Error::InvalidArgument` at load. A GPU or other device keeps OpenVINO's own default unless the
+option is set.
+
 ## Version compatibility
 
 A `.pte` with an OpenVINO delegate embeds a **precompiled OpenVINO blob** (the AOT side calls
@@ -106,7 +123,8 @@ rather than at install time.
 
 | symptom | cause |
 |---|---|
-| `OpenVINO runtime not found (dlopen failed…)` | `OPENVINO_LIB_PATH` unset, or set to a directory instead of a file |
+| `OpenVINO runtime not found (loading '…' failed: …)` | `OPENVINO_LIB_PATH` unset, or set to a directory instead of a file |
+| `unsupported inference_precision` | the program was lowered with a value other than `f32`, `f16` or `bf16` |
 | Works once, then never again in the same process | first load failed; `std::call_once` does not retry — fix the env and restart |
 | `IMPORT FAILED` at model load | blob/runtime version mismatch; re-export or upgrade the runtime |
 | Delegate silently unused | the `.pte` was not exported with the OpenVINO partitioner |
@@ -128,7 +146,7 @@ if(ov_url)
 endif()
 ```
 
-`OPENVINO_LIB_PATH` is read from the **process environment** (`getenv`) at load time, so a CMake
+`OPENVINO_LIB_PATH` is read from the **process environment** at load time, so a CMake
 `set()` never reaches it — the value must be in the environment of the process from launch. Set it
 in the shell that starts the application, before the process runs. The value that always works is
 the pip wheel's DLL inside your venv: pip installs the Windows wheel's DLLs at a fixed location,
@@ -152,10 +170,15 @@ If your launcher cannot set a process variable, assigning `os.environ["OPENVINO_
 Python before the first inference also works — but set it in the launching shell wherever you can;
 setting it inside the application is the fallback, not the pattern.
 
-`OPENVINO_LIB_PATH` **must be absolute on Windows.** The backend passes an absolute path to
-`LoadLibraryExW` with `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR`, which is what lets a flat bundle resolve
-its own siblings — Windows has no `$ORIGIN`. A bare filename falls back to the default search order
-(PATH), which will not find the sibling DLLs of an arbitrary directory.
+**Give `OPENVINO_LIB_PATH` as an absolute path on Windows.** The backend loads it with
+`LoadLibraryExW` and `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS`, which is
+what lets a flat bundle resolve its own siblings — Windows has no `$ORIGIN`. A relative path is
+resolved against the current directory, which a launcher rarely controls. With the variable unset,
+the backend looks for a bare `openvino_c.dll` in the application directory, System32 and folders
+added with `AddDllDirectory` only — **never in `PATH` or the current directory**, so a DLL on `PATH`
+is not found. The variable is read with `GetEnvironmentVariableW` and the path is loaded through the
+wide-character API, so a value set with `SetEnvironmentVariableW` after startup and a path outside
+the active code page both work.
 
 The OpenVINO DLLs are built against the dynamic CRT and import `MSVCP140.dll` / `VCRUNTIME140.dll`
 from System32, so the **Microsoft Visual C++ redistributable must be installed**. Without it the

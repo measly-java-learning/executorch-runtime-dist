@@ -31,7 +31,7 @@ on:
       - 'scripts/patch-et-sources.sh'
       # Windows-only flatc(c)_ep byproduct-naming fix (see build-runtime.sh's IS_WINDOWS block).
       # Same reasoning: only exercised by full-build-windows, which only runs in `full`.
-      - 'scripts/patch-et-windows-byproducts.sh'
+      - 'scripts/patch-et-windows-flatcc.sh'
       - 'scripts/emit-xnnpack-fixtures.py'
       - 'patches/**'
       - 'test/xnnpack_workspace_run.sh'

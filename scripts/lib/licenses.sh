@@ -44,8 +44,8 @@ install_third_party_notices() { # <et_src> <prefix>
 }
 
 # Archives that carry a notice obligation, as <archive-basename>|<notice-substring>. Keyed off what
-# is installed, never off the platform: Windows ships no eigen_blas.lib today only because
-# configure-base.sh omits KERNELS_OPTIMIZED, and the day it does not, this covers it unchanged.
+# is installed, never off the platform, so one entry per spelling covers Linux/macOS (.a) and
+# Windows (.lib) alike.
 # libeigen_blas.a is MPL-2.0 Eigen, reached through optimized_kernels -> cpublas -> eigen_blas, which
 # is the chain behind optimized_native_cpu_ops_lib — the ops lib consumers are told to whole-archive.
 # Tokenizer-stack archives. Each needle is a <dep>_<noticefile> tail rather than a full path, so it

@@ -22,7 +22,10 @@ for base_desc in "dynamic:$win" "static:$winst"; do
   assert_contains "$base" "-DEXECUTORCH_BUILD_EXTENSION_NAMED_DATA_MAP=ON" "$desc windows base enables named_data_map (EXTENSION_MODULE dep)"
   assert_contains "$base" "-DCMAKE_C_COMPILER=cl"                          "$desc windows base pins the C compiler"
   assert_contains "$base" "-DCMAKE_CXX_COMPILER=cl"                        "$desc windows base pins the CXX compiler"
-  case "$base" in *KERNELS_OPTIMIZED*|*KERNELS_QUANTIZED*) printf 'FAIL: %s windows base must not enable optimized/quantized kernels\n' "$desc" >&2; exit 1 ;; esac
+  # OPTIMIZED compiles under MSVC because ET builds at C++20 on Windows; QUANTIZED and LLM do not.
+  assert_contains "$base" "-DEXECUTORCH_BUILD_KERNELS_OPTIMIZED=ON"        "$desc windows base enables optimized kernels"
+  case "$base" in *KERNELS_QUANTIZED*|*KERNELS_LLM*) printf 'FAIL: %s windows base must not enable quantized/llm kernels\n' "$desc" >&2; exit 1 ;; esac
+  case "$base" in *CMAKE_CXX_STANDARD*) printf 'FAIL: %s windows base must not pin CMAKE_CXX_STANDARD (ET defaults it to 20)\n' "$desc" >&2; exit 1 ;; esac
   case "$base" in *--preset*) printf 'FAIL: %s windows base must not use a cmake preset\n' "$desc" >&2; exit 1 ;; esac
   case "$base" in *CMP0091*) printf 'FAIL: %s windows base must not set CMP0091\n' "$desc" >&2; exit 1 ;; esac
 done

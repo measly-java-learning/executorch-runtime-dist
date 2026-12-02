@@ -118,6 +118,23 @@ unversioned `libopenvino_c.so` symlink, but you must set `LD_LIBRARY_PATH` to bo
 `runtime/lib/intel64` **and** `runtime/3rdparty/tbb/lib` at process launch — which, per the
 section above, cannot be done from inside the JVM.
 
+## Precision
+
+On a CPU, the delegate computes in **float32** unless the program was lowered with a different
+`inference_precision`. The runtime enforces this when it loads a program: on x86 it sets OpenVINO's
+`INFERENCE_PRECISION_HINT` at import, so it applies to every `.pte`, including one exported with an
+ExecuTorch release older than v1.6.0. On an x86 CPU with bfloat16 units, float32 is slower and can
+use more memory than OpenVINO's own bfloat16 default there. To trade accuracy for speed, lower the
+program with the faster precision:
+
+```python
+OpenvinoPartitioner([CompileSpec("device", b"CPU"), CompileSpec("inference_precision", b"bf16")])
+```
+
+The accepted values are `f32`, `f16` and `bf16`; anything else fails at lowering and returns
+`Error::InvalidArgument` at load. A GPU or other device keeps OpenVINO's own default unless the
+option is set.
+
 ## Version compatibility
 
 A `.pte` embeds a precompiled OpenVINO blob, so export-time and runtime versions must be

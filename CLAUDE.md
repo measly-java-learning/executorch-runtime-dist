@@ -121,21 +121,24 @@ Apple target flags explicitly through `extras_cmake_flags`, or AppleClang builds
 SDK's minos. A higher minos only produces a linker warning for consumers, which is why this is a
 gate rather than trust.
 
-### Vendored XNNPACK workspace-size patches
+### Vendored ExecuTorch patches
 
 `scripts/patch-et-sources.sh` applies the vendored patch set (`patches/*.patch`) to the
-caller-supplied ExecuTorch checkout during the build's patch phase, before configure. Two concerns:
-the XNNPACK **workspace-size** accessor (the read-only `workspace_size_bytes` backend option — the
-consumer contract in `docs/xnnpack-workspace-size-consumer.md`), and the **OpenVINO Windows** port
-(`LoadLibraryEx`/`GetProcAddress` instead of `dlopen`, plus the MSVC spelling of `-frtti
--fexceptions`). Both are local additions; code depending on either will not build against a stock
-ExecuTorch.
+caller-supplied ExecuTorch checkout during the build's patch phase, before configure. The XNNPACK
+**workspace-size** accessor (the read-only `workspace_size_bytes` backend option — the consumer
+contract in `docs/xnnpack-workspace-size-consumer.md`) is a local addition; code depending on it
+will not build against a stock ExecuTorch. `et-devtools-headers.patch` installs the etdump headers
+that upstream links but does not install (devtools variant only).
 
 Two further patches ship upstream's `.ptd` writer: `et-flat-tensor-serialize.patch` exports
 `extension_flat_tensor_serialize` and installs the flat-tensor/named-data-map headers, and
 `et-flat-tensor-serialize-binary.patch` fixes the Windows text-mode corruption and the silent
 open/write failures in `save_ptd`. The binary fix is destined for upstream — drop that patch when
 upstream lands one. See `docs/ptd-writer-consumer.md`.
+
+On Windows only, `scripts/patch-et-windows-flatcc.sh` forces a Release build of ET's host flatcc
+CLI: upstream passes `flatcc_ep` no build type, so it builds `flatcc_d.exe` and the devtools build
+fails looking for `flatcc.exe`.
 
 - **Keep `patches/*.patch` and `test/fixtures/etpatch/` in lockstep when the ET pin moves.** The
   hermetic patch test patches the real anchor text, so a stale fixture makes the patch test pass
@@ -155,7 +158,8 @@ upstream lands one. See `docs/ptd-writer-consumer.md`.
 `scripts/lib/*.sh` are sourced by both the build and the packaging/CI so the two can
 never drift. When changing anything they define, change it here, not at a call site:
 - `configure-base.sh` — platform → cmake configure base (`--preset linux` vs the flat Windows and
-  macOS flag lists), **and** `crt_for_platform`, the one platform→CRT mapping consumed by the build,
+  macOS flag lists; Windows builds at ET's C++20 default and ships OPTIMIZED but not QUANTIZED/LLM
+  kernels), **and** `crt_for_platform`, the one platform→CRT mapping consumed by the build,
   the relocatability gate, and the CI CRT scan. Its macOS counterparts are `macos_deployment_target`
   and `macos_arch` (configure base, extras phase via `extras_cmake_flags`, minos gate).
 - `variants.sh` — variant → cmake flag string (contract C3).
@@ -173,9 +177,8 @@ never drift. When changing anything they define, change it here, not at a call s
 All three Linux x86-64 variants and both Windows platforms (`windows-x86_64`,
 `windows-x86_64-static`) build the ExecuTorch OpenVINO delegate (`EXECUTORCH_BUILD_OPENVINO=ON`,
 gated in `common_cmake_flags` on `ov_enabled_for_platform`). The backend resolves the OpenVINO C
-API at runtime — via `dlopen` on POSIX, via `LoadLibraryExW` on Windows (the loader arm and the
-MSVC `/EHsc /GR` compile spelling come from the vendored OpenVINO Windows patch) — so the build
-needs **no** OpenVINO SDK; the delegate is a small static archive (`libopenvino_backend.a` on
+API at runtime — via `dlopen` on POSIX, via `LoadLibraryExW` on Windows (both upstream) — so the
+build needs **no** OpenVINO SDK; the delegate is a small static archive (`libopenvino_backend.a` on
 POSIX, `openvino_backend.lib` under MSVC). The OpenVINO runtime itself ships as a **separate**
 hash-pinned asset (contract C10) assembled by `scripts/vendor-openvino.sh` from the Apache-2.0
 PyPI wheel; `scripts/lib/openvino.sh` is the SSOT for its version, members, and naming. Consumers

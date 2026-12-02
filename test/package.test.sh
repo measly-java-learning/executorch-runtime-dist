@@ -64,7 +64,8 @@ assert_contains "$bi" "cmake_flags=-DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl
 assert_contains "$bi" "-DCMAKE_C_COMPILER=cl"                      "windows compiler pin recorded in provenance (C5)"
 assert_contains "$bi" "-DEXECUTORCH_BUILD_EXECUTOR_RUNNER=ON"      "windows base flag recorded"
 case "$bi" in *"cmake_flags="*"--preset"*) printf 'FAIL: windows provenance must not record a preset\n' >&2; exit 1 ;; esac
-case "$bi" in *KERNELS_OPTIMIZED*|*KERNELS_QUANTIZED*) printf 'FAIL: windows provenance must not record optimized/quantized kernels\n' >&2; exit 1 ;; esac
+assert_contains "$bi" "-DEXECUTORCH_BUILD_KERNELS_OPTIMIZED=ON"    "windows provenance records optimized kernels"
+case "$bi" in *KERNELS_QUANTIZED*|*KERNELS_LLM*) printf 'FAIL: windows provenance must not record quantized/llm kernels\n' >&2; exit 1 ;; esac
 assert_contains "$bi" "usdt=n/a"                                   "core-only usdt sentinel recorded"
 assert_contains "$bi" "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL" "windows-x86_64 records the dynamic CRT in provenance (C5)"
 

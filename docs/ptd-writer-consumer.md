@@ -99,7 +99,7 @@ e = save_ptd(out, tensors, 128);
 - **Keys must match the names the `.pte` was exported with** (`lin.weight`, `lin.bias`, …). There is
   no lookup by position: the runtime resolves each external constant by name.
 - **Use `tensor_alignment = 128`.** That is the default `segment_alignment` on both sides of
-  upstream's pipeline (`ExecutorchBackendConfig` and `FlatTensorConfig` at ET v1.5.1), so a file
+  upstream's pipeline (`ExecutorchBackendConfig` and `FlatTensorConfig` at ET v1.6.0), so a file
   written by the C++ writer and one written by the Python exporter agree on layout. `16` appears in
   upstream's examples only because those examples pass it.
 - **Write in little-endian**, which is what the function does; it returns `Error::NotSupported` on a
@@ -185,11 +185,11 @@ round-trip with their type, shape, dim order and bytes intact; there are no know
 
 ## Why `extension_training` is not shipped
 
-We do **not** build upstream's `extension_training` (`TrainingModule`, the C++ `SGD`). Upstream
-calls the extension experimental and a technical preview, and every public class is
-`ET_EXPERIMENTAL`; only SGD exists at v1.5.1. The training consumer here runs its optimizer in
-numpy and copies weights into the method, so an unstable C++ optimizer would add surface and upkeep
-without a user. That is a product choice, not a build constraint (the spike showed it would compile
+We do **not** build upstream's `extension_training` (`TrainingModule` and its C++ optimizers).
+Upstream calls the extension experimental and a technical preview, and every public class is
+`ET_EXPERIMENTAL`; at v1.6.0 the C++ optimizers are SGD and AdamW. The training consumer here runs
+its optimizer in numpy and copies weights into the method, so an unstable C++ optimizer would add
+surface and upkeep without a user. That is a product choice, not a build constraint (the spike showed it would compile
 with no new dependency). `save_ptd` itself is also `ET_EXPERIMENTAL`, but we ship it because there
 is no other writer in the runtime and its format is pinned by `kSchemaVersion` and checked by the
 reader.
