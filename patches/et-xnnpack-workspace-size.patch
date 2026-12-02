@@ -1,8 +1,8 @@
 diff --git a/backends/xnnpack/runtime/XNNPACKBackend.h b/backends/xnnpack/runtime/XNNPACKBackend.h
-index 1053a20..4f63797 100644
+index df83a50..1075fb7 100644
 --- a/backends/xnnpack/runtime/XNNPACKBackend.h
 +++ b/backends/xnnpack/runtime/XNNPACKBackend.h
-@@ -31,6 +31,12 @@ const char packed_cache_path_option_key[] = "packed_cache_path";
+@@ -37,6 +37,12 @@ const char packed_cache_path_option_key[] = "packed_cache_path";
  // @lint-ignore CLANGTIDY facebook-hte-CArray
  const char save_weight_cache_on_disk_option_key[] = "save_weight_cache_on_disk";
  

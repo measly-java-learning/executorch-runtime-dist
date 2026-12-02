@@ -1,12 +1,12 @@
-# Engine Work Order — Windows static CRT + C++17 propagation check
+# Engine Work Order — Windows static CRT + C++ standard propagation check
 
 > **Who this is for:** the agent working in the **DJL ExecuTorch engine** (the repo that builds
 > `libexecutorch_djl.so` / the JNI DLL). You are expected to know that repo; you are **not** expected
 > to know the producer repo, `measly-java-learning/executorch-runtime-dist`.
 >
-> **Scope:** two independent work streams. Stream A is a concrete adoption task. Stream B is an
-> investigation that may end in "nothing to change" — that is a valid outcome, provided you can say
-> *why*.
+> **Scope:** two independent work streams. Stream A is a concrete adoption task. Stream B checks
+> which C++ standard the engine compiles ExecuTorch-including code at. From ExecuTorch v1.6.0 that
+> is C++20 on Windows, and it is imposed by the artifact itself.
 >
 > **Background (only if you need it):** `docs/handover-to-engine.md` in the producer repo is the
 > full cold-start hand-off with the frozen C1–C9 contract. Its §1 names an old release tag; ignore
@@ -117,111 +117,99 @@ installed. A dev box will not tell you anything — it already has the runtime.
 
 ---
 
-# Stream B — C++17 propagation investigation
+# Stream B — C++ standard propagation
 
 ## The finding
 
-ExecuTorch's public headers require C++17 and enforce it with a hard `#error`
-(`runtime/platform/compiler.h`). But the installed CMake package **does not export that requirement**
-— `INTERFACE_COMPILE_FEATURES` is absent from every exported target (verified on both Linux and
-Windows builds of v1.3.1). ET sets `CMAKE_CXX_STANDARD 17` for its own build, which is a build-time
-variable, not a usage requirement.
+ExecuTorch's public headers require at least C++17 and enforce it with a hard `#error`
+(`runtime/platform/compiler.h`). What the installed CMake package says about the standard depends on
+the platform:
 
-So `find_package(ExecuTorch REQUIRED)` gives you include dirs, compile definitions, compile options
-and link options — **but nothing about the language standard.** Every consumer must state C++17
-itself.
+| Platform | Exported by `find_package(ExecuTorch)` | What the engine gets |
+|---|---|---|
+| Windows (both rows) | `executorch_core` carries `INTERFACE_COMPILE_FEATURES "cxx_std_20"` | **C++20**, on every target that links an ExecuTorch target, whatever the engine sets |
+| Linux, macOS | nothing | whatever the engine sets; ET itself builds at C++17 |
 
-This is invisible on Linux (GCC defaults to `gnu++17`) and fails hard on MSVC (defaults to C++14):
+The Windows requirement exists because ExecuTorch vendors PyTorch's c10 headers byte for byte, and
+on the MSVC branch they use C++20-only library calls (`std::countl_zero`, `std::bit_width`). The
+optimized CPU kernels, which the Windows artifacts ship from ExecuTorch v1.6.0, need the same.
+Compile features only ever raise a target's standard: a `set(CMAKE_CXX_STANDARD 17)` or
+`cxx_std_17` in the engine does not lower it, and CMake builds the target at the higher of the two.
+
+So on Windows the question to answer is **"does every engine translation unit that links
+ExecuTorch compile at C++20 under MSVC?"**. On Linux and macOS it is **"where does the engine's
+standard come from?"**: `find_package` supplies none, so the engine must state one.
+
+The failure fingerprints differ:
 
 ```
-compiler.h(36): fatal error C1189: #error: "You need C++17 to compile ExecuTorch"
+compiler.h(36): fatal error C1189: #error: "You need C++17 to compile ExecuTorch"   <- no standard at all
+error C2440 / C7xxx ... (in engine code, Windows only)                             <- engine code that is not C++20-clean
 ```
 
-## Why you are being asked to look, given nothing is broken
-
-**The guard is `#error`, not undefined behaviour.** A build either fails loudly or C++17 was set. So
-the fact that the engine builds on Windows today is *proof* it is already getting C++17 from
-somewhere. There is no silent-corruption variant of this.
-
-The question is therefore **not** "is it broken" — it is **"where is C++17 coming from, and how
-fragile is that source?"** An implicit or third-party-supplied standard can vanish under an unrelated
-dependency bump, and it will surface as a confusing MSVC-only failure in a Windows CI job.
-
-Stream A makes this timely: editing the engine's CMake to switch pin rows is exactly the kind of
-change that disturbs an unstated requirement.
-
-## B1. Find the source of the standard
+## B1. Find what the engine declares
 
 ```bash
 grep -rn "CXX_STANDARD\|cxx_std_\|std:c++\|std=c++" \
   --include=CMakeLists.txt --include="*.cmake" .
 ```
 
-A **zero-hit result on a project that builds on MSVC is the interesting case** — something implicit
-is supplying it and you do not control it.
-
-## B2. If it is `CMAKE_CXX_STANDARD`, check it is actually required
-
-```bash
-grep -rn "CMAKE_CXX_STANDARD_REQUIRED" --include=CMakeLists.txt --include="*.cmake" .
-```
-
-`set(CMAKE_CXX_STANDARD 17)` **without** `set(CMAKE_CXX_STANDARD_REQUIRED ON)` is only a *preference*
-— CMake will silently decay to an older standard if it believes the compiler cannot manage 17, and
-you would then hit the `#error` with no obvious cause.
-
-## B3. Check the scope
-
-A directory-scope `set(CMAKE_CXX_STANDARD 17)` applies only to targets created **after** it, in that
-directory and below. A target defined in a subdirectory added earlier, or in a sibling tree, does not
-get it. Prefer the per-target form, which cannot drift:
+On Linux and macOS, a zero-hit result on a project that builds is the interesting case: something
+implicit is supplying the standard and you do not control it. Declare it per target:
 
 ```cmake
 target_compile_features(<target> PRIVATE cxx_std_17)
 ```
 
-## B4. Confirm every TU that includes ET headers is covered
+`set(CMAKE_CXX_STANDARD 17)` without `CMAKE_CXX_STANDARD_REQUIRED ON` is only a preference, and a
+directory-scope `set()` misses targets created before it or in sibling trees. The per-target form
+cannot drift.
+
+## B2. Make the Windows build C++20-clean
+
+Build the engine on Windows against a v1.6.0 or later artifact. Code that compiled at C++17 can fail
+at C++20 under MSVC. The usual causes are `u8""` literals (now `char8_t`), comparison-operator
+rewriting ambiguities, removed `std::` members (`std::result_of`, `std::iterator` base classes) and
+aggregate rules for types with user-declared constructors. Fix them in the engine. Do not try to pin
+C++17 on Windows: the vendored c10 headers will not compile there.
+
+## B3. Confirm every TU that includes ET headers is covered
 
 The standard must apply to **the target that compiles the ET-including translation unit**, not merely
-to some target in the project. If the JNI shim and its ET-facing wrapper live in different targets,
-check both.
+to some target in the project. On Windows, linking an ExecuTorch target is what carries `cxx_std_20`,
+so a target that includes ET headers without linking an ET target gets nothing. If the JNI shim and
+its ET-facing wrapper live in different targets, check both.
 
-## B5. Verify on MSVC specifically
-
-Linux tells you nothing here — `gnu++17` masks the entire issue. Run this against the **Windows**
-build:
+## B4. Verify on MSVC specifically
 
 ```bash
-cmake --build <build-dir> -- -v 2>&1 | grep -o '/std:c++[0-9a-z]*' | sort -u
+cmake --build <build-dir> -- -v 2>&1 | grep -o '[/-]std:c++[0-9a-z]*' | sort -u
 ```
 
-No `/std:` in the output means MSVC is on its C++14 default and you are relying on nothing.
-
-Note the ET guard keys on `_MSVC_LANG`, so `/std:c++17` alone satisfies it — `/Zc:__cplusplus` is
-**not** required.
+Against a v1.6.0 or later artifact, expect `-std:c++20` (or `/std:c++20`) on every ET-including TU.
+`/std:c++17` there means a TU is not linking an ET target. The ET guard keys on `_MSVC_LANG`, so
+`/Zc:__cplusplus` is not required.
 
 ## Stream B — done when
 
-- [ ] You can state, in one sentence, where the engine's C++17 requirement comes from on Windows
-- [ ] If that source is implicit or third-party, the engine declares C++17 explicitly itself
-- [ ] Every target compiling an ET-including TU is covered, verified via B5 on a Windows build
-- [ ] A line in the engine's README/build docs noting that `find_package(ExecuTorch)` does **not**
-      supply the language standard
+- [ ] The Windows engine build compiles cleanly against a v1.6.0 or later artifact, with every
+      ET-including TU at C++20 (B4)
+- [ ] On Linux and macOS, the engine declares its standard explicitly on every ET-including target
+- [ ] A line in the engine's build docs noting that the Windows artifacts impose C++20 and the Linux
+      and macOS ones impose nothing
 
 ## If it does resurface
 
-The fingerprint is always Windows/MSVC-only. Grep a failing build log for `C1189` or `_MSVC_LANG`.
-Likeliest triggers: an unrelated cleanup deleting a `set(CMAKE_CXX_STANDARD 17)` line, or a build
-backend upgrade dropping a standard it used to supply implicitly.
+A Windows-only failure in engine code after an artifact bump is most likely a C++20 incompatibility
+(B2). A `C1189` on Linux or macOS means a target lost its standard: an unrelated cleanup deleted a
+`set(CMAKE_CXX_STANDARD ...)` line, or a dependency stopped supplying one implicitly.
 
-Fixing this upstream in ExecuTorch is **the producer repo's open item, not yours** — do not file an
-issue against `pytorch/executorch` from the engine repo. Report what you find back to the producer
-repo instead; it holds a drafted proposal awaiting the next ET release.
+Report what you find back to the producer repo. Do not file issues against `pytorch/executorch` from
+the engine repo.
 
 ---
 
 ## Reporting back
 
-Both streams are worth a short written result. In particular, if Stream B ends in "nothing to
-change," say where the standard comes from and why that source is trustworthy — that conclusion is
-only useful with its evidence attached.
+Both streams are worth a short written result. For Stream B, say which standard each platform's
+build compiles at and where it comes from, with the B4 output attached.

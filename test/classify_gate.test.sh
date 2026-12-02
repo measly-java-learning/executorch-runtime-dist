@@ -38,7 +38,7 @@ printf '%s\n' "$out" | grep -q '^etver=1.3.1$' || { echo "FAIL etver parse"; fai
 # (integration: proves classify reads the pin without regex-scraping the source)
 printf 'extras/lstm/runtime/lstm_cell.cc\n' > "$tmp/ch"
 out="$(GATE_RELEASE_TAG="v1.3.1-2" "$root/scripts/classify-gate.sh" "$tmp/ch")"
-printf '%s\n' "$out" | grep -q '^etver=1.5.1$' || { echo "FAIL: etver via --print-et-tag"; fail=1; }
+printf '%s\n' "$out" | grep -q '^etver=1.6.0$' || { echo "FAIL: etver via --print-et-tag"; fail=1; }
 
 # transient gh failure (no GATE_RELEASE_TAG) exits non-zero — must NOT silently emit full
 printf 'extras/lstm/runtime/lstm_cell.cc\n' > "$tmp/ch"
@@ -109,7 +109,7 @@ assert_eq "$?" "3" "gh release view failure exits 3, not a silent macOS full"
 # kernel-only tier1 gate.
 for f in scripts/vendor-openvino.sh scripts/lib/openvino.sh \
          test/openvino_smoke.sh test/openvino_fixture_run.sh test/openvino/ov_runner.cpp \
-         scripts/patch-et-sources.sh scripts/patch-et-windows-byproducts.sh \
+         scripts/patch-et-sources.sh scripts/patch-et-windows-flatcc.sh \
          patches/et-xnnpack-workspace-size.patch test/xnnpack_workspace_run.sh \
          .github/workflows/extras-gate.yml; do
   cf="$(mktemp)"; printf '%s\n' "$f" > "$cf"
@@ -145,7 +145,7 @@ assert_contains "$out" "mode=tier1" "release.yml is not routed to full"
 wf="$here/../.github/workflows/extras-gate.yml"
 for p in scripts/vendor-openvino.sh scripts/lib/openvino.sh scripts/lib/cmakeflags.sh \
          test/openvino_smoke.sh test/openvino_fixture_run.sh 'test/openvino/**' \
-         scripts/patch-et-sources.sh scripts/patch-et-windows-byproducts.sh \
+         scripts/patch-et-sources.sh scripts/patch-et-windows-flatcc.sh \
          scripts/emit-xnnpack-fixtures.py \
          'patches/**' test/xnnpack_workspace_run.sh 'test/xnnpack_workspace/**' \
          scripts/emit-ptd-fixtures.py test/ptd_writer_run.sh test/ptd_writer_run-windows.sh \

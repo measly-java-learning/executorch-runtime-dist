@@ -11,8 +11,9 @@
 >
 > **Already have the engine context and just need the current work items?** Read
 > [`handover-windows-static-cxx17.md`](handover-windows-static-cxx17.md) instead — a task-scoped
-> work order for adopting the `/MT` Windows artifact and checking the C++17 requirement. Note that
-> §1 below names an old release tag; always resolve the latest release rather than trusting it.
+> work order for adopting the `/MT` Windows artifact and checking the C++ standard (C++20 on
+> Windows). Note that §1 below names an old release tag; always resolve the latest release rather
+> than trusting it.
 
 ---
 
@@ -250,9 +251,12 @@ gh attestation verify executorch-runtime-1.3.1-logging-linux-x86_64.tar.gz \
   wheel without one.
 - **BUILDINFO `cmake_flags`** records the exact effective build flags (including `-DCMAKE_BUILD_TYPE=Release`)
   from a single source shared with the build — useful for auditing what produced the artifact.
-- **Upstream ET bug:** Repo A carries a workaround patch for an ExecuTorch install-destination bug
-  (`pytorch/executorch#20709`) — the from-source path (§5b) applies it automatically; irrelevant to
-  tarball consumption. When ET merges the fix and the engine bumps to an ET tag that includes it, the patch
-  becomes a no-op.
+- **Windows imposes C++20.** From ET v1.6.0 the Windows artifacts export `cxx_std_20` on
+  `executorch_core`, so every Windows target that links an ExecuTorch target compiles at C++20 under
+  MSVC, whatever the engine sets. Linux and macOS export no standard; the engine states its own
+  (C++17 or later). See `docs/handover-windows-static-cxx17.md`, Stream B.
+- **Windows ships the optimized CPU kernels** (`optimized_native_cpu_ops_lib`, through
+  `optimized_kernels -> cpublas -> eigen_blas`), matching Linux and macOS. The quantized and LLM
+  kernels are still Linux/macOS only, because they do not compile under MSVC.
 - **New ET version / re-roll:** Repo A pushes a new `v<etver>-<pkgrev>` tag; the engine updates its pasted
   `EtRuntimePin.cmake` and the fallback clone tag accordingly.

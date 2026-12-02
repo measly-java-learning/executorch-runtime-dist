@@ -28,7 +28,7 @@ require_bash4
 
 # On Linux we run as root inside a container; this flag avoids pip's log spam about it
 export PIP_ROOT_USER_ACTION=ignore
-DEFAULT_ET_TAG="v1.5.1"
+DEFAULT_ET_TAG="v1.6.0"
 
 usage() {
   cat <<'EOF'
@@ -39,7 +39,7 @@ Usage: build-runtime.sh --variant <bare|logging|devtools> --prefix <install-dir>
 --platform (default linux-x86_64) must target this host's OS: linux-* inside manylinux_2_28, windows-* under
 the MSVC dev shell, macos-arm64 on a Mac inside a Python venv. --print-flags works for any platform from any host.
 --et-src is a checked-out ExecuTorch tree (with submodules); the recipe does not clone.
---et-tag is the version label (default v1.5.1). --build-dir is the CMake build tree (default:
+--et-tag is the version label (default v1.6.0). --build-dir is the CMake build tree (default:
 <dirname of --prefix>/et-build-<variant>); it persists for inspection and incremental rebuilds — put it
 on a mounted volume to inspect artifacts out of the container. Set SKIP_ET_BUILD=1 to reuse an existing --prefix install.
 EOF
@@ -230,7 +230,7 @@ ET_BUILD="${BUILD_DIR:-$(dirname "$PREFIX")/et-build-$VARIANT}"
 mkdir -p "$ET_BUILD"
 
 if [ "$IS_WINDOWS" -eq 1 ]; then
-  "$HERE/scripts/patch-et-windows-byproducts.sh" "$ET_SRC"
+  "$HERE/scripts/patch-et-windows-flatcc.sh" "$ET_SRC"
 fi
 
 # Workspace-size accessor patches (see scripts/patch-et-sources.sh). Applied here, with
