@@ -84,7 +84,7 @@
   **Two caller-owned boundaries:** (1) on Linux, must run **inside `manylinux_2_28`** (container); on
   macOS, runs natively with `--platform macos-arm64` from a Python 3.12 venv and bash 4+; and (2) the caller
   **provides the ExecuTorch checkout** (with submodules) via `--et-src` — **the recipe does not clone.**
-  `--et-tag` is a version label (default `v1.3.1`); `et_commit` is read from the checkout. `--build-dir`
+  `--et-tag` is a version label (default `v1.6.0`); `et_commit` is read from the checkout. `--build-dir`
   defaults to `<dirname of --prefix>/et-build-<variant>` (persisted/inspectable). Env `SKIP_ET_BUILD=1`
   reuses an existing `--prefix` install (guarded by `executorch-config.cmake`), mirroring the engine's own
   Stage A flag. The engine clones Repo A at tag `v<etver>-<pkgrev>` (C9) to invoke it.
