@@ -142,7 +142,9 @@ mkdir -p "$pdt/lib/cmake/ExecuTorch" \
 : > "$pdt/lib/libetdump.a"
 : > "$pdt/include/et.h"
 : > "$pdt/include/executorch/devtools/etdump/etdump_flatcc.h"
+: > "$pdt/include/executorch/devtools/etdump/data_sinks/data_sink_base.h"
 : > "$pdt/include/executorch/devtools/etdump/data_sinks/buffer_data_sink.h"
+: > "$pdt/include/executorch/devtools/etdump/data_sinks/file_data_sink.h"
 : > "$pdt/THIRD-PARTY-NOTICES/xnnpack_LICENSE"
 : > "$pdt/LICENSE"
 echo "deadbeef" > "$pdt/.et_commit"
@@ -155,9 +157,21 @@ assert_contains "$bidt" "event_tracer=on" "devtools BUILDINFO records event_trac
 assert_contains "$bidt" "-DEXECUTORCH_ENABLE_EVENT_TRACER=ON" "devtools BUILDINFO cmake_flags agree with event_tracer=on"
 membersdt="$(tar -tzf "$tbdt")"
 assert_contains "$membersdt" "etdump_flatcc.h" "devtools tarball ships the etdump header"
+assert_contains "$membersdt" "data_sinks/file_data_sink.h" "devtools tarball ships the file sink header"
 
-# A devtools prefix WITHOUT the header must be refused outright — proves the change survived
-# the build rather than merely that a file was edited somewhere (spec §5).
+# Each data_sinks/ header is required on its own: libetdump compiles every sink, so a missing header
+# leaves a class consumers can link but not include.
+for h in data_sink_base.h buffer_data_sink.h file_data_sink.h; do
+  mv "$pdt/include/executorch/devtools/etdump/data_sinks/$h" "$pdt/held"
+  err="$(bash "$here/../scripts/package.sh" --prefix "$pdt" --etver 1.3.1 --variant devtools \
+    --platform linux-x86_64 --package-tag v1.3.1-1 --outdir "$(mktemp -d)" 2>&1 >/dev/null)"
+  assert_eq "$?" "1" "devtools prefix without $h is refused"
+  assert_contains "$err" "data_sinks/$h" "the refusal names $h"
+  mv "$pdt/held" "$pdt/include/executorch/devtools/etdump/data_sinks/$h"
+done
+
+# A devtools prefix WITHOUT the header must be refused outright — proves the header install
+# survived the build rather than merely that a file was edited somewhere.
 pdtmiss="$(mktemp -d)/pfxdtmiss"
 mkdir -p "$pdtmiss/lib/cmake/ExecuTorch" "$pdtmiss/include" "$pdtmiss/THIRD-PARTY-NOTICES"
 : > "$pdtmiss/lib/cmake/ExecuTorch/executorch-config.cmake"
