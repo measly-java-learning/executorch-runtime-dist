@@ -69,16 +69,20 @@ else
 fi
 
 # devtools header guard: a devtools tarball that links etdump but ships no header to include
-# it is a broken consumer contract (spec §5/§7.1-2). Check the built PREFIX directly — proving
-# the header install survived the build, not merely that the patch file exists.
+# it is a broken consumer contract. One header per public class in libetdump, plus the sink base
+# class. Check the built PREFIX directly — proving the header install survived the build, not
+# merely that the patch file exists.
 if [ "$VARIANT" = "devtools" ]; then
-  [ -f "$PREFIX/include/executorch/devtools/etdump/etdump_flatcc.h" ] || {
+  for _h in etdump_flatcc.h data_sinks/data_sink_base.h data_sinks/buffer_data_sink.h \
+            data_sinks/file_data_sink.h; do
+    [ -f "$PREFIX/include/executorch/devtools/etdump/$_h" ] && continue
     echo "package.sh: variant 'devtools' requires" >&2
-    echo "  include/executorch/devtools/etdump/etdump_flatcc.h in $PREFIX but it is missing." >&2
+    echo "  include/executorch/devtools/etdump/$_h in $PREFIX but it is missing." >&2
     echo "  The devtools header-install patch (patches/et-devtools-headers.patch) did not" >&2
     echo "  apply, or the prefix was not built with EXECUTORCH_BUILD_DEVTOOLS=ON. Refusing to" >&2
-    echo "  ship a devtools tarball whose #include ETDumpGen contract is broken." >&2
-    exit 1; }
+    echo "  ship a devtools tarball whose etdump #include contract is broken." >&2
+    exit 1
+  done
 fi
 
 CMAKE_FLAGS="$(effective_cmake_flags "$PLATFORM" "$VARIANT")"

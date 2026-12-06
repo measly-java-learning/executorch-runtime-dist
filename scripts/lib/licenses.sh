@@ -43,6 +43,21 @@ install_third_party_notices() { # <et_src> <prefix>
   done
 }
 
+# KleidiAI's notices. XNNPACK's configure downloads KleidiAI into the CMake build tree on arm64, so it
+# is under no ET_NOTICE_ROOTS entry, and its license texts are LICENSES/<spdx-id>.txt, which the
+# sweep's LICENSE*/COPYING* globs do not match. Keyed off the installed archive: x86 and Windows
+# builds have no libkleidiai.a and need no notice. A missing download dir copies nothing here;
+# assert_shipped_archive_notices is what fails the build.
+install_kleidiai_notices() { # <et_build_dir> <prefix>
+  local licenses="$1/kleidiai-source/LICENSES" prefix="$2" lf
+  [ -f "$prefix/lib/libkleidiai.a" ] || return 0
+  mkdir -p "$prefix/THIRD-PARTY-NOTICES"
+  for lf in "$licenses"/*.txt; do
+    [ -f "$lf" ] || continue   # an unmatched glob stays literal
+    cp "$lf" "$prefix/THIRD-PARTY-NOTICES/kleidiai_$(basename "$lf")" || return 1
+  done
+}
+
 # Archives that carry a notice obligation, as <archive-basename>|<notice-substring>. Keyed off what
 # is installed, never off the platform, so one entry per spelling covers Linux/macOS (.a) and
 # Windows (.lib) alike.
@@ -58,7 +73,8 @@ libabsl_base.a|abseil-cpp_LICENSE
 libsentencepiece.a|sentencepiece_LICENSE
 libre2.a|_re2_LICENSE
 libpcre2-8.a|pcre2_COPYING
-libtokenizers.a|tokenizers_LICENSE'
+libtokenizers.a|tokenizers_LICENSE
+libkleidiai.a|kleidiai_'
 
 # Fail when an archive above is installed and the sweep landed no matching notice. The whole point
 # is that a `find` matching nothing is loud: without this, a moved upstream vendoring path silently
@@ -73,7 +89,8 @@ assert_shipped_archive_notices() { # <prefix>
       echo "   $prefix/THIRD-PARTY-NOTICES/ — refusing to ship it without its license." >&2
       echo "   The upstream vendoring path likely moved. Locate it with:" >&2
       echo "     find \$ET_SRC -ipath '*$needle*' \\( -iname 'LICENSE*' -o -iname 'COPYING*' \\)" >&2
-      echo "   then add its root to ET_NOTICE_ROOTS in scripts/lib/licenses.sh." >&2
+      echo "   then add its root to ET_NOTICE_ROOTS in scripts/lib/licenses.sh. A dependency downloaded" >&2
+      echo "   during the build is in the CMake build tree instead; see install_kleidiai_notices." >&2
       fail=1
     fi
   done

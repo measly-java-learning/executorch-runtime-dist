@@ -125,4 +125,28 @@ p_collide="$(mkprefix libre2.a extension_llm_tokenizers_third-party_pcre2_COPYIN
 assert_eq "$(guard "$p_collide")" "fail" "the pcre2 notice does not satisfy libre2.a"
 rm -rf "$p_collide"
 
+# --- KleidiAI ---
+# Downloaded into the CMake build tree on arm64, with license texts at LICENSES/<spdx-id>.txt.
+bld="$(mktemp -d)"; mkdir -p "$bld/kleidiai-source/LICENSES"
+: > "$bld/kleidiai-source/LICENSES/Apache-2.0.txt"
+: > "$bld/kleidiai-source/LICENSES/BSD-3-Clause.txt"
+p_kai="$(mkprefix libkleidiai.a '')"
+assert_eq "$(guard "$p_kai")" "fail" "libkleidiai.a with no notice is refused"
+install_kleidiai_notices "$bld" "$p_kai"
+assert_eq "$(has "$p_kai/THIRD-PARTY-NOTICES/kleidiai_Apache-2.0.txt")" "yes" "kleidiai Apache text installed"
+assert_eq "$(has "$p_kai/THIRD-PARTY-NOTICES/kleidiai_BSD-3-Clause.txt")" "yes" "kleidiai BSD text installed"
+assert_eq "$(guard "$p_kai")" "pass" "libkleidiai.a with its notices is accepted"
+
+# No archive, no notice: x86 ships no KleidiAI, so a leftover download must not claim otherwise.
+p_x86="$(mkprefix '' '')"
+install_kleidiai_notices "$bld" "$p_x86"
+assert_eq "$(ls "$p_x86/THIRD-PARTY-NOTICES" | wc -l | tr -d " ")" "0" "no kleidiai archive, no kleidiai notice"
+
+# A moved download dir must reach the guard, not abort the recipe without a diagnostic or pass.
+p_gone="$(mkprefix libkleidiai.a '')"
+install_kleidiai_notices "$bld/absent" "$p_gone"
+assert_eq "$?" "0" "a missing kleidiai download is left to the guard"
+assert_eq "$(guard "$p_gone")" "fail" "the guard refuses a missing kleidiai download"
+rm -rf "$bld" "$p_kai" "$p_x86" "$p_gone"
+
 exit "$ASSERT_FAILS"

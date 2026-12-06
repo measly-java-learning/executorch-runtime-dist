@@ -2,7 +2,7 @@ diff --git a/devtools/etdump/CMakeLists.txt b/devtools/etdump/CMakeLists.txt
 index 85d731434..5eed4f5a2 100644
 --- a/devtools/etdump/CMakeLists.txt
 +++ b/devtools/etdump/CMakeLists.txt
-@@ -96,3 +96,32 @@ install(
+@@ -96,3 +96,33 @@ install(
  if(BUILD_TESTING)
    add_subdirectory(tests)
  endif()
@@ -20,6 +20,7 @@ index 85d731434..5eed4f5a2 100644
 +  install(
 +    FILES ${CMAKE_CURRENT_SOURCE_DIR}/data_sinks/buffer_data_sink.h
 +          ${CMAKE_CURRENT_SOURCE_DIR}/data_sinks/data_sink_base.h
++          ${CMAKE_CURRENT_SOURCE_DIR}/data_sinks/file_data_sink.h
 +    DESTINATION
 +      ${CMAKE_INSTALL_INCLUDEDIR}/executorch/devtools/etdump/data_sinks
 +  )

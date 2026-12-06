@@ -72,6 +72,9 @@ assert_contains "$(cat "$tmp/et/devtools/etdump/CMakeLists.txt")" \
   "data_sinks install destination patched in"
 assert_contains "$(cat "$tmp/et/devtools/etdump/CMakeLists.txt")" \
   "data_sinks/data_sink_base.h" "data_sink_base.h install patched in"
+# Match inside the guard: the fixture already names file_data_sink.h as a library source.
+assert_contains "$(awk '/^if\(EXECUTORCH_BUILD_DEVTOOLS\)/,/^endif\(\)/' "$tmp/et/devtools/etdump/CMakeLists.txt")" \
+  "data_sinks/file_data_sink.h" "file_data_sink.h install patched in"
 assert_contains "$(cat "$tmp/et/devtools/etdump/CMakeLists.txt")" \
   'DIRECTORY ${PROJECT_SOURCE_DIR}/third-party/flatcc/include/' \
   "flatcc include tree install patched in"
