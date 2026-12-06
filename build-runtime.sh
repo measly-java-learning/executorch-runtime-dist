@@ -385,6 +385,7 @@ fi
 echo ">> license passthrough"
 install -m 0644 "$ET_SRC/LICENSE" "$PREFIX/LICENSE"
 install_third_party_notices "$ET_SRC" "$PREFIX"
+install_kleidiai_notices "$ET_BUILD" "$PREFIX"
 
 if [ "$IS_WINDOWS" -eq 0 ]; then install_highway_license; fi
 
