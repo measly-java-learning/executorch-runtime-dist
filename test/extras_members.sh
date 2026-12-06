@@ -13,7 +13,10 @@ set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 PREFIX="${PREFIX:-$here/../out-logging}"
 fail=0
-for m in lib/libetnp_ops_lstm.a lib/libhwy.a include/etnp/lstm.h lib/cmake/ETNPExtras/ETNPExtras.cmake \
+# MSVC archives are <name>.lib; everything else is lib<name>.a.
+if [ -f "$PREFIX/lib/executorch_core.lib" ]; then archives="lib/etnp_ops_lstm.lib lib/hwy.lib"
+else archives="lib/libetnp_ops_lstm.a lib/libhwy.a"; fi
+for m in $archives include/etnp/lstm.h lib/cmake/ETNPExtras/ETNPExtras.cmake \
          THIRD-PARTY-NOTICES/highway_LICENSE; do
   if [ ! -e "$PREFIX/$m" ]; then echo "MISSING: $m"; fail=1; fi
 done
@@ -38,8 +41,11 @@ for pair in "libabsl_base.a:abseil" "libsentencepiece.a:sentencepiece" \
 done
 # op name baked into the header matches the frozen contract
 grep -q 'etnp::lstm.out' "$PREFIX/include/etnp/lstm.h" || { echo "op-name constant missing"; fail=1; }
-# relocatable: no absolute prefix path in the shipped config
-if grep -q "$(cd "$PREFIX" && pwd)" "$PREFIX/lib/cmake/ETNPExtras/ETNPExtras.cmake" 2>/dev/null; then
+# relocatable: no absolute prefix path in the shipped config. Under Git-Bash, pwd prints /c/... but
+# cmake writes C:/..., so compare the form cmake would have written.
+abs="$(cd "$PREFIX" && pwd)"
+if command -v cygpath >/dev/null 2>&1; then abs="$(cygpath -m "$abs")"; fi
+if grep -qiF "$abs" "$PREFIX/lib/cmake/ETNPExtras/ETNPExtras.cmake" 2>/dev/null; then
   echo "ETNPExtras.cmake leaked an absolute prefix path"; fail=1
 fi
 [ "$fail" -eq 0 ] && echo "OK: extras members present + relocatable" || exit 1

@@ -3,13 +3,21 @@ prefix. Shared by the live round-trips (test_lstm_roundtrip.py) and the consumer
 smoke."""
 import os
 import pathlib
+import shlex
 import subprocess
 
 
 def build_runner(here: pathlib.Path, prefix: pathlib.Path, build_dir: pathlib.Path,
                  target: str = "lstm_runner") -> pathlib.Path:
+    # ETNP_RUNNER_CMAKE_ARGS: platform flags, set by test/lstm_consumer_smoke-windows.sh to the
+    # compiler and CRT the prefix was built with. Release, because MSVC's default is the debug CRT,
+    # which does not match the prefix. Forward slashes, because CMake reads a backslash in the
+    # runner's include("${ETNP_PREFIX}/...") as an escape.
+    extra = shlex.split(os.environ.get("ETNP_RUNNER_CMAKE_ARGS", ""))
     subprocess.run(["cmake", "-B", str(build_dir), "-S", str(here), "-G", "Ninja",
-                    f"-DCMAKE_PREFIX_PATH={prefix}", f"-DETNP_PREFIX={prefix}"], check=True)
+                    "-DCMAKE_BUILD_TYPE=Release",
+                    f"-DCMAKE_PREFIX_PATH={prefix.as_posix()}",
+                    f"-DETNP_PREFIX={prefix.as_posix()}", *extra], check=True)
     subprocess.run(["cmake", "--build", str(build_dir), "--target", target], check=True)
     return build_dir / target
 

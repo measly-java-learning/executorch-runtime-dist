@@ -4,6 +4,9 @@ The job exists to prove that a `full` PR will not break the Windows release tag.
 only real if the job mirrors release.yml's build-windows: same two platforms, same entrypoint, and
 a package step -- because package.sh carries the OpenVINO archive assertion, and a build-only job
 would let a packaging regression ship.
+
+It also checks that the custom ops are run, not only compiled, on both CRT platforms: in the fast
+gate, in the full gate, and before a release publishes.
 """
 import pathlib
 import sys
@@ -12,6 +15,7 @@ import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 JOB = "full-build-windows"
+SMOKE = "test/lstm_consumer_smoke-windows.sh"
 
 
 def main() -> int:
@@ -49,10 +53,31 @@ def main() -> int:
         ("build-runtime.ps1", "must build through the same entrypoint release.yml uses"),
         ("scripts/package.sh", "must package: package.sh carries the OpenVINO archive assertion"),
         ("checkout-executorch", "must check out the pinned ExecuTorch source"),
+        ("test/extras_members.sh", "must assert the custom-op members are installed"),
+        ("test/relocatability-windows.sh", "must link the packaged tarball, as build-windows does"),
         ("openvino_backend.lib", "must assert the delegate archive exists: EXECUTORCH_BUILD_OPENVINO is a cache var cmake only warns about when unused"),
     ]:
         if needle not in steps:
             fails.append(f"{JOB} {why} (missing {needle})")
+
+    for wf_name, wf, name in (
+        ("extras-gate.yml", gate, "fast-gate-windows"),
+        ("extras-gate.yml", gate, "full-gates-windows"),
+        ("release.yml", release, "ptd-gate-windows"),
+    ):
+        smoke_job = wf["jobs"].get(name)
+        if smoke_job is None:
+            fails.append(f"{wf_name} has no {name} job")
+            continue
+        if SMOKE not in yaml.dump(smoke_job["steps"]):
+            fails.append(f"{wf_name}:{name} does not run {SMOKE}")
+        if set(smoke_job["strategy"]["matrix"]["platform"]) != rel_platforms:
+            fails.append(f"{wf_name}:{name} does not cover both CRT platforms")
+
+    fetch = yaml.dump(gate["jobs"]["fetch"]["steps"])
+    for p in sorted(rel_platforms):
+        if p not in fetch:
+            fails.append(f"fetch never downloads the {p} tarball for fast-gate-windows")
 
     for f in fails:
         print(f"FAIL: {f}")

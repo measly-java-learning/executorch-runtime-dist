@@ -18,8 +18,15 @@ case "$body" in *force_load*) assert_eq "raw -force_load present" "absent" "no r
   *) printf 'ok: no raw -force_load in the helper\n' ;; esac
 case "$body" in *--whole-archive*) assert_eq "raw --whole-archive present" "absent" "no raw --whole-archive in the helper" ;;
   *) printf 'ok: no raw --whole-archive in the helper\n' ;; esac
-case "$body" in *"if(APPLE)"*|*"elseif(APPLE)"*) assert_eq "APPLE branch present" "absent" "no separate APPLE branch (Apple shares the WHOLE_ARCHIVE branch)" ;;
-  *) printf 'ok: no separate APPLE branch\n' ;; esac
+case "$body" in *WHOLEARCHIVE:*) assert_eq "raw /WHOLEARCHIVE: present" "absent" "no raw /WHOLEARCHIVE: in the helper (CMake takes it for a file name)" ;;
+  *) printf 'ok: no raw /WHOLEARCHIVE: in the helper\n' ;; esac
+case "$body" in *"if("*) assert_eq "platform branch present" "absent" "no per-platform branch (WHOLE_ARCHIVE covers every linker)" ;;
+  *) printf 'ok: no per-platform branch\n' ;; esac
+
+# Archive names come from the toolchain that built them: lib<name>.a, or <name>.lib under MSVC.
+locs="$(grep 'IMPORTED_LOCATION "' "$H")"
+assert_eq "$(printf '%s\n' "$locs" | grep -c '@CMAKE_STATIC_LIBRARY_PREFIX@.*@CMAKE_STATIC_LIBRARY_SUFFIX@')" \
+  "$(printf '%s\n' "$locs" | wc -l | tr -d ' ')" "every imported archive name is toolchain-derived"
 
 # Every target_link_libraries call links the target itself: either as a bare ${_lib} item or
 # through $<LINK_LIBRARY:WHOLE_ARCHIVE,${_lib}>. An IMPORTED_LOCATION alone is the bug.
@@ -36,7 +43,7 @@ while IFS= read -r c; do
 done <<EOF
 $calls
 EOF
-assert_eq "$n" "2" "helper has exactly the MSVC and GNU/Apple link calls"
+assert_eq "$n" "1" "helper has exactly one link call"
 
 # WHOLE_ARCHIVE needs CMake >= 3.24; every in-repo consumer of the helper must declare at least that.
 for f in "$here/../extras/lstm/test/CMakeLists.txt" "$here/../extras/CMakeLists.txt"; do

@@ -121,6 +121,13 @@ Apple target flags explicitly through `extras_cmake_flags`, or AppleClang builds
 SDK's minos. A higher minos only produces a linker warning for consumers, which is why this is a
 gate rather than trust.
 
+### Windows CRT gate
+
+`scripts/check-windows-crt.sh` is the Windows counterpart: it proves every `lib/*.lib` carries its
+platform's CRT (/MD or /MT). It runs at the end of every Windows build, including `--extras-only`,
+for the same reason: the extras get their CRT through `extras_cmake_flags`, and a mismatch links
+cleanly and then corrupts the heap at runtime.
+
 ### Vendored ExecuTorch patches
 
 `scripts/patch-et-sources.sh` applies the vendored patch set (`patches/*.patch`) to the
@@ -200,7 +207,8 @@ C++ kernel + static-init registrar), `aot/` (torch export definition), `test/` (
   `extras/lstm/aot/etnp_lstm_op.py`.
 - Op archives are pure static-initializer registration libs (like `libxnnpack_backend.a`);
   consumers **must** whole-archive them via the installed `ETNPExtras.cmake` helper.
-- A **post-link nm-guard** (`cmake/assert_extras_registered.cmake`) proves each op's
+- A **post-link nm-guard** (`cmake/assert_extras_registered.cmake`; not under MSVC, which has no
+  `nm`) and a registry lookup (`extras/link_probe.cpp`, every native build) prove each op's
   registrar TU survived `--gc-sections`/whole-archive — a dropped registrar is otherwise
   invisible until "operator not found" at model-load time.
 - **USDT probe names are a committed contract** (Linux only): provider `etnp`, probes
@@ -235,6 +243,9 @@ C++ kernel + static-init registrar), `aot/` (torch export definition), `test/` (
   tarball, they run full (`full-build-macos`, `full-gates-macos`, plus `full-aot` for fixtures)
   while Linux keeps its tier; otherwise `fast-gate-macos` runs the tier1 smoke natively.
   `test/lib/extras_gate_macos.py` keeps `full-build-macos` matched to `build-macos`.
+
+  The Windows legs follow the Linux mode: `fast-gate-windows` in tier1/tier2,
+  `full-build-windows` + `full-gates-windows` in full, always on both CRT platforms.
 
 ## Downstream consumption
 

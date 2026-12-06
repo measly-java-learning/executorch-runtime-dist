@@ -13,8 +13,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 # Default ON on Linux, forced OFF elsewhere so future non-Linux targets build.
 option(ETNP_ENABLE_USDT "Emit USDT tracepoints for the extras (Linux only)" ON)
 # The marker word recorded in BUILDINFO usdt=: "on"/"off" mean USDT is supported and was
-# enabled/disabled (-DETNP_ENABLE_USDT=OFF on Linux); "n/a" means the platform has no USDT at all,
-# matching the Windows core-only build.
+# enabled/disabled (-DETNP_ENABLE_USDT=OFF on Linux); "n/a" means the platform has no USDT at all.
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set(ETNP_USDT_EFFECTIVE OFF)
   set(ETNP_USDT_EXPECT_WORD "n/a")
@@ -49,6 +48,7 @@ set(_ET_LINK
 
 set(ETNP_EXTRAS_LIBS "")
 set(ETNP_EXTRAS_ALL_EXPECT_TUS "")
+set(ETNP_EXTRAS_ALL_EXPECT_OPS "")
 file(GLOB _op_dirs RELATIVE "${CMAKE_CURRENT_LIST_DIR}" "${CMAKE_CURRENT_LIST_DIR}/*")
 foreach(_d IN LISTS _op_dirs)
   set(_rt "${CMAKE_CURRENT_LIST_DIR}/${_d}/runtime/CMakeLists.txt")
@@ -63,9 +63,15 @@ foreach(_d IN LISTS _op_dirs)
     # lstm-specific `if(TARGET etnp_ops_lstm)` block) + the "test/ dir exists"
     # check into per-op handling.
     set(ETNP_EXTRAS_EXPECT_TUS "")
+    set(ETNP_EXTRAS_EXPECT_OPS "")
     add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/${_d}/runtime" "${CMAKE_BINARY_DIR}/${_d}")
     list(APPEND ETNP_EXTRAS_LIBS "etnp_ops_${_d}")
     list(APPEND ETNP_EXTRAS_ALL_EXPECT_TUS ${ETNP_EXTRAS_EXPECT_TUS})
+    # link_probe with no names would check nothing, so a bundle must declare its ops.
+    if(NOT ETNP_EXTRAS_EXPECT_OPS)
+      message(FATAL_ERROR "extra '${_d}' sets no ETNP_EXTRAS_EXPECT_OPS")
+    endif()
+    list(APPEND ETNP_EXTRAS_ALL_EXPECT_OPS ${ETNP_EXTRAS_EXPECT_OPS})
   endif()
 endforeach()
 
@@ -109,18 +115,28 @@ if(TARGET etnp_ops_lstm)
   endif()
 endif()
 
-# --- static registration guard (every build, incl. cross-compiled targets) ---
+# --- registration guards ---
+# Two checks on the same whole-archived binary. The nm one is static, so it also covers
+# cross-compiled targets, but MSVC has no nm. The runtime one looks each op up in the registry, and
+# runs wherever the build can execute its output, MSVC included.
 add_executable(etnp_extras_link_probe link_probe.cpp)
 set(_probe_whole "")
 foreach(_lib IN LISTS ETNP_EXTRAS_LIBS)
   list(APPEND _probe_whole "$<LINK_LIBRARY:WHOLE_ARCHIVE,${_lib}>")
 endforeach()
 target_link_libraries(etnp_extras_link_probe PRIVATE ${_ET_LINK} ${_probe_whole})
-add_custom_command(TARGET etnp_extras_link_probe POST_BUILD
-  COMMAND ${CMAKE_COMMAND} -DSO=$<TARGET_FILE:etnp_extras_link_probe> -DNM=nm
-          "-DEXPECT_TUS=${ETNP_EXTRAS_ALL_EXPECT_TUS}"
-          -P ${CMAKE_CURRENT_LIST_DIR}/../cmake/assert_extras_registered.cmake
-  VERBATIM)
+if(NOT MSVC)
+  add_custom_command(TARGET etnp_extras_link_probe POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -DSO=$<TARGET_FILE:etnp_extras_link_probe> -DNM=nm
+            "-DEXPECT_TUS=${ETNP_EXTRAS_ALL_EXPECT_TUS}"
+            -P ${CMAKE_CURRENT_LIST_DIR}/../cmake/assert_extras_registered.cmake
+    VERBATIM)
+endif()
+if(NOT CMAKE_CROSSCOMPILING)
+  add_custom_command(TARGET etnp_extras_link_probe POST_BUILD
+    COMMAND $<TARGET_FILE:etnp_extras_link_probe> ${ETNP_EXTRAS_ALL_EXPECT_OPS}
+    VERBATIM)
+endif()
 
 # USDT note guard: prove the probe notes survived the whole-archive link (or are
 # absent when disabled) and that the committed provider/probe/arity contract holds.
@@ -134,7 +150,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     VERBATIM)
 endif()
 
-# --- negative-control probe (Task 4 Step 5 only) ---
+# --- negative-control probe ---
 # SAME ET deps as the real probe, but the extras archives are linked PLAIN (no
 # whole-archive), so this is a VALID, fully-resolved binary in which the linker
 # legitimately omits the unreferenced registrar TU. It exists to prove the guard
@@ -143,9 +159,14 @@ endif()
 # EXCLUDE_FROM_ALL: normal builds never build it; no POST_BUILD guard attached.
 add_executable(etnp_extras_neg_probe EXCLUDE_FROM_ALL link_probe.cpp)
 target_link_libraries(etnp_extras_neg_probe PRIVATE ${_ET_LINK} ${ETNP_EXTRAS_LIBS})
-# Dead-code stripping, spelled per linker: --gc-sections is GNU ld only; Apple ld's is -dead_strip.
-target_link_options(etnp_extras_neg_probe PRIVATE
-  "$<IF:$<PLATFORM_ID:Darwin>,LINKER:-dead_strip,LINKER:--gc-sections>")
+# Dead-code stripping, spelled per linker.
+if(MSVC)
+  target_link_options(etnp_extras_neg_probe PRIVATE /OPT:REF)
+elseif(APPLE)
+  target_link_options(etnp_extras_neg_probe PRIVATE LINKER:-dead_strip)
+else()
+  target_link_options(etnp_extras_neg_probe PRIVATE LINKER:--gc-sections)
+endif()
 
 # Render ETNPExtras.cmake with the concrete whole-archive lib list and install it.
 string(REPLACE ";" " " ETNP_EXTRAS_INSTALL_LIBS "${ETNP_EXTRAS_LIBS}")

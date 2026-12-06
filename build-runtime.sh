@@ -109,6 +109,27 @@ fi
 [ -n "$PREFIX" ] || { echo "--prefix required" >&2; exit 2; }
 CONFIG="$PREFIX/lib/cmake/ExecuTorch/executorch-config.cmake"
 
+# On Windows the GitHub runner ships multiple Pythons; cmake's find_package(Python3) picks the
+# newest in the hostedtoolcache (e.g. 3.14.x), but our `pip install pyyaml/torch` targets whichever
+# `python` is on the Git-Bash PATH (e.g. 3.12.x). Codegen (ET's gen_oplist.py, the extras'
+# generate_schema_header.py) then runs under cmake's interpreter and dies with ModuleNotFoundError:
+# yaml. Pin cmake to the SAME interpreter we installed into. Prints nothing elsewhere: the manylinux
+# container has a single python, so find_package already agrees with our pip.
+python_pin_flags() {
+  local py
+  [ "$IS_WINDOWS" -eq 1 ] || return 0
+  py="$(python -c 'import sys; print(sys.executable.replace(chr(92), "/"))')" || return 1
+  echo ">> pinning cmake Python to $py (avoids runner multi-interpreter mismatch)" >&2
+  printf -- '-DPYTHON_EXECUTABLE=%s -DPython_EXECUTABLE=%s -DPython3_EXECUTABLE=%s' "$py" "$py" "$py"
+}
+
+# Every shipped .lib must carry this platform's CRT. Needs dumpbin, which the VS dev shell provides.
+check_windows_crt() {
+  local crt
+  crt="$(crt_for_platform "$PLATFORM")" || exit 2
+  "$HERE/scripts/check-windows-crt.sh" "$PREFIX" "$crt"
+}
+
 # Phase 2: build + install the extras (custom ops) against an already-installed prefix.
 # Reachable standalone via --extras-only (used by the PR gate to rebuild extras from a
 # branch against a downloaded release prefix, skipping the ~15min ET compile).
@@ -119,7 +140,7 @@ build_extras() {
   # single source of truth for emission. || echo: never abort a deliberate
   # -DETNP_ENABLE_USDT=OFF build on a box without the package (set -e).
   # Linux only: the probes are SystemTap ELF notes, and extras/CMakeLists.txt disables USDT on every
-  # other OS. (Windows never reaches build_extras; macOS has no dnf.)
+  # other OS.
   if [ "$IS_LINUX" -eq 1 ]; then
     echo ">> ensuring USDT probe header (systemtap-sdt-devel)"
     dnf install -y systemtap-sdt-devel \
@@ -140,18 +161,20 @@ build_extras() {
   local extras_build="$(dirname "$_etb")/etnp-extras-$VARIANT"
   # extras/ is its own CMake project and inherits nothing from ET's configure, so it gets this
   # platform's target flags explicitly (extras_cmake_flags: the Apple deployment target and arch on
-  # macOS, nothing elsewhere). Without them AppleClang defaults minos to the HOST SDK, and
-  # the extras would ship at a newer minos than the rest of the tarball.
-  local _xflags
+  # macOS, the compiler and CRT on Windows, nothing on Linux). Without them AppleClang defaults minos
+  # to the HOST SDK, and the extras would ship at a newer minos than the rest of the tarball; MSVC
+  # would build /MD extras into the /MT tarball.
+  local _xflags _pyflags
   _xflags="$(extras_cmake_flags "$PLATFORM")" || exit 2
+  _pyflags="$(python_pin_flags)" || exit 1
   # shellcheck disable=SC2086  # deliberate word-splitting of the flag string
   cmake -B "$extras_build" -S "$HERE/extras" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-    $_xflags \
+    $_xflags $_pyflags \
     -DCMAKE_PREFIX_PATH="$PREFIX" \
     -DCMAKE_INSTALL_PREFIX="$PREFIX"
-  # Building the link probe runs the POST_BUILD nm-guard (registrar survived).
+  # Building the link probe runs the POST_BUILD registration guards (registrar survived).
   cmake --build "$extras_build" -j"$(ncpu)"
   cmake --install "$extras_build" --prefix "$PREFIX"
   EXTRAS_BUILD="$extras_build"   # exported for the full-build Highway-license step
@@ -194,6 +217,7 @@ if [ "${EXTRAS_ONLY:-0}" -eq 1 ]; then
   if [ "$IS_MACOS" -eq 1 ]; then
     "$HERE/scripts/check-macos-minos.sh" "$PREFIX" "$(macos_deployment_target "$PLATFORM")" "$(macos_arch "$PLATFORM")"
   fi
+  if [ "$IS_WINDOWS" -eq 1 ]; then check_windows_crt; fi
   echo ">> --extras-only done: $PREFIX"
   exit 0
 fi
@@ -262,19 +286,7 @@ else gcc --version; g++ --version; fi
 ninja --version
 python -V
 
-# On Windows the GitHub runner ships multiple Pythons; cmake's find_package(Python3) picks the
-# newest in the hostedtoolcache (e.g. 3.14.x), but our `pip install pyyaml/torch` above targets
-# whichever `python` is on the Git-Bash PATH (e.g. 3.12.x). ET's codegen (gen_oplist.py) then runs
-# under cmake's interpreter and dies with ModuleNotFoundError: yaml. Pin cmake to the SAME
-# interpreter we installed into so codegen sees our deps. (No-op on Linux: the manylinux container
-# has a single python, so find_package already agrees with our pip.)
-PYTHON_PIN=""
-if [ "$IS_WINDOWS" -eq 1 ]; then
-  py="$(python -c 'import sys; print(sys.executable.replace(chr(92), "/"))')"
-  echo ">> pinning cmake Python to $py (avoids runner multi-interpreter mismatch)"
-  PYTHON_PIN="-DPYTHON_EXECUTABLE=$py -DPython_EXECUTABLE=$py -DPython3_EXECUTABLE=$py"
-fi
-
+PYTHON_PIN="$(python_pin_flags)"
 echo ">> configuring ($VARIANT, platform=$PLATFORM)"
 # shellcheck disable=SC2086  # deliberate word-splitting of the flag strings
 cmake -B "$ET_BUILD" -S "$ET_SRC" -G Ninja \
@@ -289,12 +301,7 @@ echo ">> installing to $PREFIX"
 mkdir -p "$PREFIX"
 cmake --install "$ET_BUILD" --prefix "$PREFIX"
 
-if [ "$IS_WINDOWS" -eq 1 ]; then
-  echo ">> Windows: core-only build, skipping extras (phase 2)"
-  printf 'n/a\n' > "$PREFIX/.etnp_usdt"   # packaging requires this marker; no extras/USDT on Windows
-else
-  build_extras
-fi
+build_extras
 
 echo ">> measuring relocatability"
 # capture once (`|| true`: grep exits 1 on no match, which must not abort under set -e/pipefail)
@@ -382,12 +389,18 @@ if [ "$IS_MACOS" -eq 1 ]; then
   "$HERE/scripts/check-macos-minos.sh" "$PREFIX" "$(macos_deployment_target "$PLATFORM")" "$(macos_arch "$PLATFORM")"
 fi
 
+# The Windows counterpart: a lib with the other CRT links cleanly and corrupts the heap at runtime.
+if [ "$IS_WINDOWS" -eq 1 ]; then
+  echo ">> verifying the CRT of every shipped lib"
+  check_windows_crt
+fi
+
 echo ">> license passthrough"
 install -m 0644 "$ET_SRC/LICENSE" "$PREFIX/LICENSE"
 install_third_party_notices "$ET_SRC" "$PREFIX"
 install_kleidiai_notices "$ET_BUILD" "$PREFIX"
 
-if [ "$IS_WINDOWS" -eq 0 ]; then install_highway_license; fi
+install_highway_license
 
 # Every installed archive with a notice obligation must have its notice in the tree. Not gated on
 # IS_WINDOWS: the guard keys off what got installed, so it follows the optimized kernels wherever

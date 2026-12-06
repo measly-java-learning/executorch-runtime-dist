@@ -53,6 +53,10 @@ on:
       - 'scripts/check-macos-minos.sh'
       - '.github/actions/macos-bash/action.yml'
       - 'requirements/macos-build.txt'
+      # Windows extras surface: the CRT scan runs inside every Windows build, and the smoke wrapper
+      # runs in fast-gate-windows and full-gates-windows.
+      - 'scripts/check-windows-crt.sh'
+      - 'test/lstm_consumer_smoke-windows.sh'
 
 permissions:
   contents: read
@@ -117,7 +121,7 @@ jobs:
           # token would reach gh as a literal-quote glob and silently match nothing).
           fx="etnp-lstm-fixtures-${ETVER}.tar.gz"
           patterns=( -p "$fx" -p "$fx.sha256" )
-          plats=(linux-x86_64 linux-aarch64)
+          plats=(linux-x86_64 linux-aarch64 windows-x86_64 windows-x86_64-static)
           # The macOS asset exists only when classify found it; otherwise the macOS legs run full.
           [ "$MACOS_MODE" = "full" ] || plats+=(macos-arm64)
           for plat in "${plats[@]}"; do
@@ -221,6 +225,50 @@ jobs:
           ./build-runtime.sh --extras-only --variant logging --platform macos-arm64 --prefix "$PWD/prefix"
           FIXTURES_DIR="$PWD/fixtures" ETNP_PREFIX="$PWD/prefix" \
             python extras/lstm/test/consumer_smoke.py
+
+  # Windows arm of the fast gate, on both CRTs. build-runtime.sh --extras-only also runs the kernel
+  # tests, the registry check and the CRT scan.
+  fast-gate-windows:
+    needs: [classify, fetch]
+    if: needs.classify.outputs.mode == 'tier1' || needs.classify.outputs.mode == 'tier2'
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [windows-x86_64, windows-x86_64-static]
+    env:
+      ETVER: ${{ needs.classify.outputs.etver }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v8
+        with:
+          name: gate-inputs
+          path: gate-inputs
+      - name: Extract prefix + fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir prefix fixtures
+          tar -C prefix   -xzf "gate-inputs/executorch-runtime-${ETVER}-logging-${{ matrix.platform }}.tar.gz" --strip-components=1
+          tar -C fixtures -xzf "gate-inputs/etnp-lstm-fixtures-${ETVER}.tar.gz"
+      - name: Scrub shipped extras (so a rename/removal cannot false-pass)
+        shell: bash
+        run: |
+          rm -f  prefix/lib/etnp_ops_*.lib prefix/lib/hwy.lib
+          rm -rf prefix/lib/cmake/ETNPExtras prefix/include/etnp
+      - name: Rebuild extras from branch (phase 2 only) + consumer smoke
+        shell: pwsh
+        run: |
+          python -m pip install -r requirements/extras-build.txt
+          if ($LASTEXITCODE -ne 0) { throw "pip install failed (exit $LASTEXITCODE)" }
+          & pwsh -File build-runtime.ps1 ./build-runtime.sh --extras-only --variant logging `
+            --platform ${{ matrix.platform }} --prefix "$PWD/prefix"
+          if ($LASTEXITCODE -ne 0) { throw "extras build failed (exit $LASTEXITCODE)" }
+          & pwsh -File build-runtime.ps1 test/lstm_consumer_smoke-windows.sh "$PWD/prefix" "$PWD/fixtures"
+          if ($LASTEXITCODE -ne 0) { throw "consumer smoke failed (exit $LASTEXITCODE)" }
 
   # Tier 2: the live torch round-trip (AOT<->runtime drift), reusing the downloaded
   # prefix so it STILL skips the ~15min ET compile — only torch/export is added.
@@ -444,6 +492,14 @@ jobs:
             --variant "${{ matrix.variant }}" --platform ${{ matrix.platform }} \
             --package-tag "gate-${GITHUB_SHA::7}" --outdir "$PWD/dist" \
             --toolchain "msvc-2022"
+      - name: Extras members + ETNPExtras relocatability gate
+        shell: bash
+        run: PREFIX="$PWD/out" bash test/extras_members.sh
+      - name: Relocatability smoke (MSVC link against the packaged tarball)
+        shell: pwsh
+        run: |
+          & ./build-runtime.ps1 -Command 'set -euo pipefail; t="$(ls dist/*-${{ matrix.platform }}.tar.gz | head -n1)"; ./test/relocatability-windows.sh "$t" ${{ matrix.platform }}'
+          if ($LASTEXITCODE -ne 0) { throw "relocatability smoke failed (exit $LASTEXITCODE)" }
       - uses: actions/upload-artifact@v7
         with:
           # Includes matrix.variant: two variants building the same platform would otherwise
@@ -739,13 +795,16 @@ jobs:
         platform: [windows-x86_64, windows-x86_64-static]
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
       - uses: actions/download-artifact@v8
         with:
-          # Pinned to logging: this job gates OpenVINO delegate BEHAVIOUR at runtime, which
-          # doesn't vary by devtools/logging (same reasoning release.yml's LSTM round-trip gate
-          # uses to run only `if matrix.variant == 'logging'` only). devtools's own correctness on
-          # Windows is covered by full-build-windows's per-leg relocatability-smoke and CRT-scan
-          # steps instead of a second, redundant runtime-fixture leg here.
+          # Pinned to logging: this job gates OpenVINO delegate and custom-op BEHAVIOUR at runtime,
+          # which doesn't vary by devtools/logging (same reasoning release.yml's LSTM round-trip
+          # gate uses to run only `if matrix.variant == 'logging'`). devtools's own correctness on
+          # Windows is covered by full-build-windows: the kernel tests and CRT scan inside the
+          # build, then its relocatability smoke.
           name: win-tarball-logging-${{ matrix.platform }}
           path: winpkg
       - uses: actions/download-artifact@v8
@@ -760,6 +819,15 @@ jobs:
           tar -xzf winpkg/*.tar.gz -C prefix --strip-components=1
           [ -f prefix/lib/openvino_backend.lib ] \
             || { echo "::error::packaged tarball has no openvino_backend.lib"; exit 1; }
+      - name: Live round-trip (fresh export -> run vs eager)
+        # The branch's fresh LSTM fixtures through the packaged Windows extras, as on Linux and macOS.
+        shell: pwsh
+        run: |
+          python -m pip install -r requirements/extras-build.txt
+          if ($LASTEXITCODE -ne 0) { throw "pip install failed (exit $LASTEXITCODE)" }
+          & pwsh -File build-runtime.ps1 test/lstm_consumer_smoke-windows.sh `
+            "$PWD/prefix" "$PWD/fixtures-dryrun/lstm"
+          if ($LASTEXITCODE -ne 0) { throw "consumer smoke failed (exit $LASTEXITCODE)" }
       - name: Vendor the win_amd64 bundle
         shell: bash
         run: |

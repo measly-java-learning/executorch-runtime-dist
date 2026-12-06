@@ -18,13 +18,14 @@ load time — no build flag.
 `libetnp_ops_lstm.a` is a pure static-initializer registration archive: unless it
 is whole-archived at your final link it is GC'd away and you get
 "operator etnp::lstm.out not found" at model-load time. The tarball ships a helper
-so you don't hand-roll the per-OS flags:
+so you don't hand-roll the per-OS flags. On Windows the archives are
+`etnp_ops_lstm.lib` and `hwy.lib`:
 
     find_package(executorch CONFIG REQUIRED PATHS "<prefix>/lib/cmake/ExecuTorch")
     include("<prefix>/lib/cmake/ETNPExtras/ETNPExtras.cmake")
     add_library(my_consumer SHARED ...)
     target_link_libraries(my_consumer PRIVATE executorch ...)
-    etnp_extras_whole_archive(my_consumer)   # applies --whole-archive / -force_load / /WHOLEARCHIVE:
+    etnp_extras_whole_archive(my_consumer)   # applies --whole-archive / -force_load / /WHOLEARCHIVE
 
 The helper needs CMake ≥ 3.24 (`$<LINK_LIBRARY:WHOLE_ARCHIVE>`). It links the
 `etnp_ops_lstm` *target*, so Highway (`libhwy.a`, the op's dynamic-dispatch runtime)
@@ -123,4 +124,10 @@ an address freed earlier can come back.
 The live round-trip test gates every *executable* CI target: linux-x86_64,
 linux-aarch64 and macos-arm64, all on native runners. It is what validates the
 per-OS whole-archive path in the helper above. It caught the dropped-Highway bug on
-macOS's first run. Windows ships no extras (core-only), so it has no round-trip yet.
+macOS's first run.
+
+On Windows, both CRT flavors are gated by running the Linux-exported fixtures (forward
+and training) through the same helper instead of exporting there. Two differences:
+- MSVC builds use at most AVX2 for the LSTM cell, because Highway disables its AVX-512
+  targets for that compiler.
+- There are no USDT probes; they are Linux-only.
