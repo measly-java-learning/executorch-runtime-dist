@@ -53,7 +53,8 @@ crt_for_platform() { # <platform>
 
 # Variant-independent Windows flags shared by BOTH windows platforms, so they can only ever differ
 # in the CRT appended by et_configure_base.
-_ET_WINDOWS_COMMON='-DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DEXECUTORCH_ENABLE_PROGRAM_VERIFICATION=ON -DEXECUTORCH_BUILD_EXECUTOR_RUNNER=ON -DEXECUTORCH_BUILD_XNNPACK=ON -DEXECUTORCH_BUILD_KERNELS_OPTIMIZED=ON -DEXECUTORCH_BUILD_EXTENSION_DATA_LOADER=ON -DEXECUTORCH_BUILD_EXTENSION_EVALUE_UTIL=ON -DEXECUTORCH_BUILD_EXTENSION_FLAT_TENSOR=ON -DEXECUTORCH_BUILD_EXTENSION_MODULE=ON -DEXECUTORCH_BUILD_EXTENSION_NAMED_DATA_MAP=ON -DEXECUTORCH_BUILD_EXTENSION_RUNNER_UTIL=ON -DEXECUTORCH_BUILD_EXTENSION_TENSOR=ON'
+_WINDOWS_COMPILERS='-DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl'
+_ET_WINDOWS_COMMON="$_WINDOWS_COMPILERS"' -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DEXECUTORCH_ENABLE_PROGRAM_VERIFICATION=ON -DEXECUTORCH_BUILD_EXECUTOR_RUNNER=ON -DEXECUTORCH_BUILD_XNNPACK=ON -DEXECUTORCH_BUILD_KERNELS_OPTIMIZED=ON -DEXECUTORCH_BUILD_EXTENSION_DATA_LOADER=ON -DEXECUTORCH_BUILD_EXTENSION_EVALUE_UTIL=ON -DEXECUTORCH_BUILD_EXTENSION_FLAT_TENSOR=ON -DEXECUTORCH_BUILD_EXTENSION_MODULE=ON -DEXECUTORCH_BUILD_EXTENSION_NAMED_DATA_MAP=ON -DEXECUTORCH_BUILD_EXTENSION_RUNNER_UTIL=ON -DEXECUTORCH_BUILD_EXTENSION_TENSOR=ON'
 
 # The EXECUTORCH_BUILD_* features the Linux build turns ON at the current ET pin: tools/cmake/preset/
 # linux.cmake plus the Linux branch of llm.cmake, which it includes. Linux itself still configures
@@ -105,11 +106,17 @@ _macos_target_flags() { # <platform>
   printf -- '-DCMAKE_OSX_DEPLOYMENT_TARGET=%s -DCMAKE_OSX_ARCHITECTURES=%s' "$_min" "$_arch"
 }
 
-# Extra cmake flags for the extras phase (build_extras), per platform. Empty where the toolchain
-# default already matches the ET build (Linux, Windows); the Apple target flags on macOS.
+# Extra cmake flags for a CMake project that links the installed prefix: the extras phase
+# (build_extras) and the LSTM test runner. Such a project inherits nothing from ET's configure.
+# Empty where the toolchain default already matches the ET build (Linux); the Apple target flags on
+# macOS; the compiler and CRT on Windows, where CMake otherwise picks /MD for every platform.
 extras_cmake_flags() { # <platform>
+  local _crt
   case "$1" in
-    linux-*|windows-*) printf '' ;;
+    linux-*) printf '' ;;
+    windows-*)
+      _crt="$(crt_for_platform "$1")" || return 2
+      printf -- '%s -DCMAKE_MSVC_RUNTIME_LIBRARY=%s' "$_WINDOWS_COMPILERS" "$_crt" ;;
     macos-*) _macos_target_flags "$1" || return 2 ;;
     *) echo "extras_cmake_flags: unknown platform '$1'" >&2; return 2 ;;
   esac

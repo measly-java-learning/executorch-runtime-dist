@@ -12,7 +12,7 @@
 ## Which tier runs (I changed X → …)
 | You changed | Gate | Cost |
 |---|---|---|
-| kernel / runtime / test under `extras/**` (not `aot/`) | **tier1** — torch-free consumer smoke, both arches | cheap |
+| kernel / runtime / test under `extras/**` (not `aot/`) | **tier1** — torch-free consumer smoke on every platform | cheap |
 | AOT def / schema / fixture source (`extras/**/aot/**` — incl. `lstm_case.py` + `emit_fixtures.py` — `generate_schema_header.py`, `extra.yaml`) | **tier1 + tier2** — adds the live round-trip | + torch/export |
 | **`build-runtime.sh`** (any change), or no release exists for the pinned ET | **full** — a full-build release dry-run | ~15 min |
 
@@ -26,9 +26,12 @@ fixtures); the Linux legs keep their tier. Anything that is full for Linux is fu
 too. There is no macOS tier2 round-trip: AOT↔runtime drift is platform-independent, and the
 Linux `live-roundtrip` covers it.
 
+**Windows legs** (`fast-gate-windows`) follow the Linux tier and cover both CRT platforms.
+There is no Windows tier2 round-trip, for the same reason as macOS.
+
 ## Reading a result
-- **tier1 green:** the branch kernel reproduces the published golden on both arches, and
-  the static-registration/whole-archive guard passed.
+- **tier1 green:** the branch kernel reproduces the published golden on every platform, and
+  the registration/whole-archive guards passed.
 - **tier1 `consumer smoke MISMATCH`:** either a real kernel regression **or** an
   *intentional* numeric change. Never loosen the tolerance — **re-bless** (below).
 - **tier1 training check:** `consumer_smoke.py` also runs the training member of the

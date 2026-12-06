@@ -63,6 +63,8 @@ target_link_libraries(etnp_ops_lstm PRIVATE hwy)
 set(ETNP_EXTRAS_EXPECT_TUS
   "_GLOBAL__sub_I_etnp_lstm.cpp"
   "_GLOBAL__sub_I_etnp_lstm_backward.cpp" PARENT_SCOPE)
+# The same two registrars by op name, for link_probe's runtime registry check.
+set(ETNP_EXTRAS_EXPECT_OPS "etnp::lstm.out" "etnp::lstm_backward.out" PARENT_SCOPE)
 
 # Install the archive + a public header carrying the op-name constants.
 install(TARGETS etnp_ops_lstm ARCHIVE DESTINATION lib)

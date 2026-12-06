@@ -83,9 +83,17 @@ assert_eq "$(extras_cmake_flags macos-arm64)" \
   "macos extras get the SSOT deployment target and arch"
 case "$mac" in *"$(extras_cmake_flags macos-arm64)"*) printf 'ok: extras target flags are the ones the ET base uses\n' ;;
   *) printf 'FAIL: extras target flags differ from the ET base\n' >&2; ASSERT_FAILS=$((ASSERT_FAILS+1)) ;; esac
-for p in linux-x86_64 linux-aarch64 windows-x86_64 windows-x86_64-static; do
+for p in linux-x86_64 linux-aarch64; do
   assert_eq "$(extras_cmake_flags "$p")" "" "$p extras get no extra flags"
 done
+# Windows extras get the same compiler and CRT as the ET build. Exact strings: "MultiThreaded" is a
+# prefix of "MultiThreadedDLL", so a substring check would pass on the wrong CRT.
+for p in windows-x86_64 windows-x86_64-static; do
+  assert_eq "$(extras_cmake_flags "$p")" \
+    "-DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DCMAKE_MSVC_RUNTIME_LIBRARY=$(crt_for_platform "$p")" \
+    "$p extras get cl and the platform's CRT"
+done
+extras_cmake_flags windows-arm64 >/dev/null 2>&1; assert_eq "$?" "2" "extras_cmake_flags: unknown windows platform returns 2"
 extras_cmake_flags bogus-plat >/dev/null 2>&1; assert_eq "$?" "2" "extras_cmake_flags: unknown platform returns 2"
 extras_cmake_flags macos-x86_64 >/dev/null 2>&1; assert_eq "$?" "2" "extras_cmake_flags: unknown macos platform returns 2"
 

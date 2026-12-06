@@ -137,7 +137,6 @@ jobs:
         # member and that ETNPExtras.cmake leaked no absolute build prefix — a leak breaks
         # find_package for every consumer, which is the same class of defect the recipe's sed
         # repairs exist to prevent. Runs before attestation, so a bad prefix cannot be published.
-        # Linux-only for free: the Windows job is separate and ships no extras.
         run: PREFIX="$PWD/out" bash test/extras_members.sh
       - name: Relocatability + PIC gate
         # Producing position-independent static libs is this repo's whole purpose, so prove it on the
@@ -219,6 +218,9 @@ jobs:
             --variant "${{ matrix.variant }}" --platform ${{ matrix.platform }} \
             --package-tag "${GITHUB_REF_NAME}" --outdir "$PWD/dist" \
             --toolchain "msvc-2022"
+      - name: Extras members + ETNPExtras relocatability gate
+        shell: bash
+        run: PREFIX="$PWD/out" bash test/extras_members.sh
       - name: Relocatability smoke (MSVC link against the packaged tarball)
         # Gate the artifact before we attest/upload it: prove the tarball we are about to ship is
         # relocatable (no absolute build path in lib/cmake) and links under MSVC from a moved prefix
@@ -440,6 +442,8 @@ jobs:
   # `needs: build` is required even though this job builds nothing: `build` is the producer of the
   # `ptd-fixtures` artifact this job downloads, so without the edge the download can race the
   # linux-x86_64/logging leg's upload (or find nothing when that leg failed).
+  # It also runs the LSTM consumer smoke. Linux and macOS run the live round-trip in their build
+  # jobs; Windows has no ExecuTorch python install, so it checks the fixtures `build` minted.
   ptd-gate-windows:
     needs: [build, build-windows]
     runs-on: windows-2022
@@ -450,6 +454,9 @@ jobs:
         platform: [windows-x86_64, windows-x86_64-static]
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
       - uses: actions/download-artifact@v8
         with:
           name: dist-${{ matrix.variant }}-${{ matrix.platform }}
@@ -478,6 +485,27 @@ jobs:
           & pwsh -File build-runtime.ps1 test/ptd_writer_run-windows.sh `
             "$PWD/prefix" "$PWD/ptd-fixtures"
           if ($LASTEXITCODE -ne 0) { throw "ptd writer gate failed (exit $LASTEXITCODE)" }
+      - uses: actions/download-artifact@v8
+        with:
+          # This leg's dist artifact carries the etnp-lstm-fixtures tarball.
+          name: dist-logging-linux-x86_64
+          path: lstm-dist
+      - name: Unpack the LSTM fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          eval "$(./scripts/derive-version.sh)"
+          . ./scripts/lib/naming.sh
+          mkdir -p lstm-fixtures
+          tar -C lstm-fixtures -xzf "lstm-dist/$(fixtures_name "$etver")"
+      - name: LSTM consumer smoke (forward + training)
+        shell: pwsh
+        run: |
+          python -m pip install -r requirements/extras-build.txt
+          if ($LASTEXITCODE -ne 0) { throw "pip install failed (exit $LASTEXITCODE)" }
+          & pwsh -File build-runtime.ps1 test/lstm_consumer_smoke-windows.sh `
+            "$PWD/prefix" "$PWD/lstm-fixtures"
+          if ($LASTEXITCODE -ne 0) { throw "consumer smoke failed (exit $LASTEXITCODE)" }
 
   # macOS counterpart. Same shape as ptd-gate-windows, and `needs: build` for the same reason: that
   # job uploads `ptd-fixtures`.
