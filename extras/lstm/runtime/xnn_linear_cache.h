@@ -10,12 +10,19 @@
 // presenting the same pointer value, which then refers to the caller's OWN
 // live memory, and the fingerprint decides reuse vs repack.
 //
+// MUTABLE WEIGHTS: the fingerprint samples only a few elements, so it can miss an
+// in-place update. Training updates weights after lstm_backward.out, which calls
+// invalidate() so the next forward repacks. Other in-place changes, and a new
+// program whose weights land at a freed program's address, still rely on the
+// fingerprint alone (docs/lstm-op-consumer-guide.md, "Packed-weight cache").
+//
 // CONCURRENCY: a global mutex guards the map. Each entry carries its own
 // mutex, held across reshape+setup+run (XNNPACK operators are mutated by
 // those calls) — two Runtime instances sharing an entry cannot race.
 #pragma once
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -79,6 +86,19 @@ class XnnLinearCache {
     // s.misses except on the rare XnnLinear::create failure (which returns nullptr).
     ETNP_LSTM_CACHE_PROBE_MISS(in_ch, out_ch, s.map.size(), kMaxEntries);
     return entry;
+  }
+
+  // Drops every entry packed from this weight or bias pointer, whatever its other
+  // key fields. Compares pointer values only. In-flight users keep their entry
+  // alive through the shared_ptr.
+  static void invalidate(const float* weight, const float* bias /*nullable*/) {
+    State& s = state();
+    std::lock_guard<std::mutex> lock(s.mu);
+    for (auto it = s.map.begin(); it != s.map.end();) {
+      const Key& k = it->first;
+      const bool match = k.w == weight || (bias != nullptr && k.b == bias);
+      it = match ? s.map.erase(it) : std::next(it);
+    }
   }
 
   static Stats stats() {

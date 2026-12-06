@@ -90,20 +90,34 @@ optimizer runs outside; this op supplies the gradients).
   in-place SGD update between them. `grad_h0`/`grad_c0` are computed and covered by
   float64 gradcheck and the C++ kernel unit test, but no shipped sample carries
   state across batches yet, so they are not exercised through a `.pte`.
-- **Mutable-weight cache caveat (forward op).** The forward kernel caches its
-  XNNPACK-packed projections keyed by the weight pointer, and decides whether to
-  repack from a fingerprint that samples only part of each weight/bias. In-place
-  training updates keep the pointer. A dense update changes a sampled element and
-  triggers a repack — that is what the two-step round trip pins — but an update
-  that leaves every sampled element unchanged (frozen/masked gate rows, a sparse
-  update) can reuse stale packing, and the backward op's recompute would then
-  disagree with the loss. Tracked in
-  [#66](https://github.com/measly-java-learning/executorch-runtime-dist/issues/66).
+- **In-place weight updates.** Update the weights in place after the step, as usual.
+  `lstm_backward` drops the forward op's cached packing of its weights and biases, so
+  the next forward repacks from the updated values. The cost is one repack per step.
+  Changing weights in place *without* running the backward op is not safe; see
+  [Packed-weight cache](#packed-weight-cache).
 - **Unoptimized on purpose.** The kernel is scalar C++, single-threaded, with no
   XNNPACK/Highway/threadpool: one forward recompute plus one reverse sweep, linear
-  in T, sized for hundreds-to-thousands of parameters. It is a separate code path
-  and does not change forward speed or behaviour. Optimize if/when training users
-  need it.
+  in T, sized for hundreds-to-thousands of parameters. It does not change the forward
+  op, apart from the repack described above. Optimize if/when training users need it.
+
+## Packed-weight cache
+`etnp::lstm` packs its weights for XNNPACK once and caches the result for the whole
+process, keyed by the weight and bias pointers. On each call it checks a fingerprint of
+a few elements (the first and last 8 of each weight, the first 4 of each bias) and
+repacks if that changed. Two cases can leave those elements unchanged, so the op
+**silently runs with the old weights**:
+
+- **Changing weights in place without a backward pass**, for example loading a
+  checkpoint over the weights of a loaded program. Training steps are safe, because
+  `lstm_backward` clears the cached entries.
+- **Swapping models.** If you unload one program and load another whose LSTM has the
+  same dimensions, its weights can land at the same address. This affects
+  inference-only use too. It needs both models to share the sampled values, as
+  fine-tunes with frozen or zeroed rows can.
+
+The only complete workaround is to run the new weights in a fresh process. Loading the
+new program before unloading the old one keeps those two apart, but after repeated swaps
+an address freed earlier can come back.
 
 ## Cross-platform note
 The live round-trip test gates every *executable* CI target: linux-x86_64,

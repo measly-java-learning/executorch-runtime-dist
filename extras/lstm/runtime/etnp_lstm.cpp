@@ -65,7 +65,8 @@ std::tuple<Tensor&, Tensor&, Tensor&> lstm_out(
 
   // Packed projections come from the process-wide cache: weights live in the
   // .pte constant segment (pointer-stable per loaded program), so packing
-  // happens once per weight set, not once per execute.
+  // happens once per weight set, not once per execute. In training, weights are
+  // mutable and lstm_backward.out invalidates their entries every step.
   auto ent_ih = XnnLinearCache::get(
       static_cast<size_t>(I), static_cast<size_t>(4 * H),
       w_ih.const_data_ptr<float>(),

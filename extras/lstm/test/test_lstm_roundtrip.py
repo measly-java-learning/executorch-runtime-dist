@@ -83,9 +83,10 @@ def test_two_training_steps_after_inplace_update():
     """Two executes in ONE process with a dense in-place SGD update between them.
 
     This pins the training pattern against the forward op's pointer-keyed
-    XNNPACK packing cache: a dense update changes the sampled weights, so the
-    next `etnp::lstm.out` must repack rather than run stale weights (which would
-    silently disagree with the backward op's recompute)."""
+    XNNPACK packing cache: the next `etnp::lstm.out` must repack rather than run
+    stale weights (which would silently disagree with the backward op's
+    recompute). Sparse updates, which the cache's sampled fingerprint cannot see,
+    are covered by lstm_training_cache_test.cpp."""
     prefix = pathlib.Path(os.environ["ETNP_PREFIX"]).resolve()
     pte, ptd, in_bytes, golden, dims, meta = lstm_train_case.build_train_case(
         steps=2, lr=0.05)

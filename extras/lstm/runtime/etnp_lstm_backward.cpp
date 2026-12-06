@@ -1,7 +1,9 @@
 // etnp::lstm_backward.out — gradients for etnp::lstm.out. Scalar float32, single-
-// threaded, no XNNPACK/Highway/threadpool and no call into the forward kernel (so
-// it cannot perturb forward behaviour). Cost is linear in T: one forward recompute
-// that saves the per-step gate activations/cell states, then one reverse sweep.
+// threaded: the math uses no XNNPACK/Highway/threadpool and makes no call into the
+// forward kernel. Cost is linear in T: one forward recompute that saves the per-step
+// gate activations/cell states, then one reverse sweep.
+// Side effect: drops the forward op's cached packing of these weights, because a
+// training step updates them in place after this op (see xnn_linear_cache.h).
 //
 // Schema (see extras/lstm/extra.yaml):
 //   lstm_backward.out(Tensor grad_output, Tensor? grad_hn, Tensor? grad_cn,
@@ -24,6 +26,7 @@
 #include <executorch/runtime/kernel/operator_registry.h>
 
 #include "etnp_lstm_schema.h"  // GENERATED — op-name constants (single source of truth)
+#include "xnn_linear_cache.h"
 
 namespace etnp {
 namespace {
@@ -172,6 +175,11 @@ lstm_backward_out(
   const float* bi = b_ih.has_value() ? b_ih->const_data_ptr<float>() : nullptr;
   const float* bh = b_hh.has_value() ? b_hh->const_data_ptr<float>() : nullptr;
   const float* go = grad_output.const_data_ptr<float>();
+
+  // The optimizer is about to change these weights in place, and the cache's
+  // sampled fingerprint can miss that. Make the next forward repack.
+  XnnLinearCache::invalidate(wi, bi);
+  XnnLinearCache::invalidate(wh, bh);
 
   // ---- forward recompute (same semantics/layout as etnp::lstm.out) ----------
   std::memcpy(h_prev, h0.const_data_ptr<float>(), BH * sizeof(float));
