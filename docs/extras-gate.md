@@ -42,8 +42,9 @@ Linux `live-roundtrip` covers it.
   `nn.LSTM` agreement, inference-export invariance, joint-export proof) and the live
   **training round trip**: the joint `.pte` with external weights reproduces the loss and
   every parameter gradient of torch eager — both for a single step and for two executes
-  with a dense in-place weight update between them (which pins the forward op's
-  packed-weight repack path; see #66 for the narrow case that is not pinned).
+  with a dense in-place weight update between them. Sparse updates, which the forward
+  op's packed-weight cache cannot detect by itself, are pinned by
+  `lstm_training_cache_test`, which every extras build runs.
 - **full:** a faithful dry-run of the release build; green means the release tag will build.
 
 ## Reproduce locally

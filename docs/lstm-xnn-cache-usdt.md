@@ -29,6 +29,10 @@ Argument sets are documented but best-effort (may gain trailing args). All args 
 `__miss` fires once per successful (re)pack, so it tracks `s.misses` except on the rare
 XNNPACK-create failure (which packs nothing).
 
+In training, expect `__miss` for every LSTM weight on every step: `lstm_backward` drops the
+cached packing so the next forward sees the updated weights. Those drops fire no `__evict`,
+which reports only capacity evictions.
+
 ## Is 16 enough? bpftrace recipes
 
 Whether the probes are present in a build: `readelf --notes <your-binary> | grep etnp`.
