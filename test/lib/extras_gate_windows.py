@@ -28,6 +28,16 @@ def main() -> int:
         return 1
     job = gate["jobs"][JOB]
 
+    # The runner image decides the MSVC version, so every Windows job in both workflows must use the
+    # release build's. Matched by runner rather than by name, so a new job is covered too.
+    rel_runner = release["jobs"]["build-windows"]["runs-on"]
+    if rel_runner == "windows-latest":
+        fails.append("build-windows must pin a runner: windows-latest changes compiler unannounced")
+    for wf_name, wf in (("extras-gate.yml", gate), ("release.yml", release)):
+        for name, j in wf["jobs"].items():
+            runner = str(j.get("runs-on", ""))
+            if runner.startswith("windows") and runner != rel_runner:
+                fails.append(f"{wf_name}:{name} runs on {runner}, but build-windows on {rel_runner}")
     if not str(job.get("runs-on", "")).startswith("windows"):
         fails.append(f"{JOB} must run on a windows runner, got {job.get('runs-on')!r}")
 
