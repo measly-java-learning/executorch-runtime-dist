@@ -231,7 +231,7 @@ jobs:
   fast-gate-windows:
     needs: [classify, fetch]
     if: needs.classify.outputs.mode == 'tier1' || needs.classify.outputs.mode == 'tier2'
-    runs-on: windows-latest
+    runs-on: windows-2022
     strategy:
       fail-fast: false
       matrix:
@@ -440,13 +440,17 @@ jobs:
   # on a PR ever compiled Windows: every other job here is ubuntu-latest, so an MSVC-breaking change
   # (the vendored OpenVINO patch is exactly that shape) surfaced at the tag instead.
   #
+  # Every Windows job here runs on the same runner as release.yml's build-windows, never
+  # windows-latest: that label moves to newer Visual Studio versions, so a green gate would say
+  # nothing about the compiler the release uses (test/lib/extras_gate_windows.py asserts this).
+  #
   # It packages as well as builds: package.sh holds the assertion that the OpenVINO delegate archive
   # exists before BUILDINFO records openvino_version, and that assertion is platform-dependent
   # (openvino_backend.lib vs libopenvino_backend.a). A build-only job would let that regress.
   full-build-windows:
     needs: classify
     if: needs.classify.outputs.mode == 'full'
-    runs-on: windows-latest
+    runs-on: windows-2022
     strategy:
       fail-fast: false
       matrix:
@@ -788,7 +792,7 @@ jobs:
   full-gates-windows:
     needs: [classify, full-build-windows, full-aot]
     if: needs.classify.outputs.mode == 'full'
-    runs-on: windows-latest
+    runs-on: windows-2022
     strategy:
       fail-fast: false
       matrix:
